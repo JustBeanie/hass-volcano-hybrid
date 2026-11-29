@@ -1,42 +1,78 @@
 # Roadmap
 
-What is planned next, grouped by [milestone](https://github.com/JustBeanie/hass-volcano-hybrid/milestones).
-Each item is an issue, and the issue is where the detail and the progress live.
-This page only lists them.
+This page describes the next releases and the ongoing work. GitHub has the
+current issue lists and progress for each [milestone](https://github.com/JustBeanie/hass-volcano-hybrid/milestones).
 
-## [Portables out of experimental](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/1)
+## [4.4.2](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/11)
 
-The Crafty, Crafty+, Venty and Veazy are implemented from Storz & Bickel's own web
-app, by way of SavageNL's protocol notes, and have never run on real hardware. This
-milestone is done when each one is confirmed on a real device and the README's
-support matrix says so.
+Release as soon as compatibility with Home Assistant 2026.12 is verified. The
+2026.12 beta rejects labels that have yet to be created in the label registry.
+The legacy migration tests currently fail when setting up their label fixture.
+Reconfigure already received its 2026.12 fix in 4.1.0. [Failing beta run](https://github.com/JustBeanie/hass-volcano-hybrid/actions/runs/46208600878/job/141176937436) · [Changelog](CHANGELOG.md)
 
-| Issue | What |
-| --- | --- |
-| [#24](https://github.com/JustBeanie/hass-volcano-hybrid/issues/24) | Crafty / Crafty+: confirm on real hardware |
-| [#25](https://github.com/JustBeanie/hass-volcano-hybrid/issues/25) | Venty: confirm on real hardware |
-| [#26](https://github.com/JustBeanie/hass-volcano-hybrid/issues/26) | Veazy: confirm on real hardware |
-| [#27](https://github.com/JustBeanie/hass-volcano-hybrid/issues/27) | A *Device report* issue form for hardware diagnostics |
-| [#28](https://github.com/JustBeanie/hass-volcano-hybrid/issues/28) | Confirm sleep and wake behavior on a real portable |
-| [#29](https://github.com/JustBeanie/hass-volcano-hybrid/issues/29) | Take the confirmed devices out of experimental |
+- Run the dedicated Home Assistant 2026.12 job on `master`. [#106](https://github.com/JustBeanie/hass-volcano-hybrid/issues/106)
+- Fix the migration test fixture and verify that migration preserves a registered label. [#102](https://github.com/JustBeanie/hass-volcano-hybrid/issues/102)
+- Verify the supported minimum and 2026.12, record the changes, and publish the patch. [#105](https://github.com/JustBeanie/hass-volcano-hybrid/issues/105)
+
+## [4.4.3](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/12)
+
+Target mid-December 2026. Pick up small, independent improvements as time
+allows. Unfinished items can roll forward.
+
+- Add the Bluetooth troubleshooting guide. [#67](https://github.com/JustBeanie/hass-volcano-hybrid/issues/67)
+- Check that the minimum Home Assistant version stays in sync across HACS, the test pin, and the blueprints. [#98](https://github.com/JustBeanie/hass-volcano-hybrid/issues/98)
+- Move annotation-only imports into type-checking blocks. [#103](https://github.com/JustBeanie/hass-volcano-hybrid/issues/103)
+- Consolidate duplicate Volcano temperature decoder tests. [#104](https://github.com/JustBeanie/hass-volcano-hybrid/issues/104)
+
+## Ongoing milestones
+
+### [Portables out of experimental](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/1)
+
+Verify discovery, controls, and sleep and wake on real Crafty, Crafty+, Venty,
+and Veazy devices. Each model can graduate when its own hardware checklist
+passes, with the tested firmware recorded in the README.
 
 **Own one?** You can move this milestone along without writing any code. File a
 [Device report](https://github.com/JustBeanie/hass-volcano-hybrid/issues/new?template=device_report.yml)
 with the device's **diagnostics download** attached, even if everything works.
 
-## [Home Assistant 2027 readiness](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/2)
+### [Home Assistant 2027 readiness](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/2)
 
-Home Assistant removes several APIs between 2027.8 and 2027.11. 4.1.0 already moved
-off every one announced so far. This milestone keeps it that way: a coming break
-should show up the night a beta ships rather than in a release.
+Get prerelease failure alerts and deprecation log checks working by July 1,
+2027, then verify the targeted betas as they appear. The milestone also tracks
+the planned major-release removals of deprecated sensors and migration paths.
 
-| Issue | What |
-| --- | --- |
-| [#30](https://github.com/JustBeanie/hass-volcano-hybrid/issues/30) | Make a failing prerelease test run visible |
-| [#31](https://github.com/JustBeanie/hass-volcano-hybrid/issues/31) | Fail the prerelease test run on deprecation log lines |
-| [#32](https://github.com/JustBeanie/hass-volcano-hybrid/issues/32) | Check each 2027.x beta for deprecations |
-| [#33](https://github.com/JustBeanie/hass-volcano-hybrid/issues/33) | Write down the minimum Home Assistant version policy |
-| [#34](https://github.com/JustBeanie/hass-volcano-hybrid/issues/34) | Check the `bleak-retry-connector` floor against Home Assistant 2027 |
+### [Volcano polish](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/3)
+
+Fix reconnect and polling races, improve fault history, and measure changes to
+Bluetooth reads and notifications on real hardware.
+
+### [Crafty polish](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/4)
+
+Improve polling, fault reporting, and diagnostics for Crafty and Crafty+.
+Confirm the proposed Charging sensor on real hardware.
+
+### [Documentation](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/5)
+
+Improve user and maintainer guides, including setup, entities, and safety.
+Document how Bluetooth updates and dashboard commands flow through the
+integration, and cite the sources behind the protocol constants.
+
+### [HACS default submission](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/6)
+
+Validate a published release, document the migration paths that release offers,
+and submit the integration for inclusion in the HACS default catalog.
+
+### [Session controls](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/7)
+
+Add per-device progress and Stop to Volcano sessions, with clear reporting when
+shutoff cannot be confirmed. An optional dashboard temperature trend follows
+the session progress work.
+
+### [Engineering](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/8)
+
+Improve link lifecycle handling, share Bluetooth test fixtures, and strengthen
+coverage with race regressions, hardware captures, and decoder tests.
 
 ## Not on the roadmap
 
