@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.4.2] - 2026-11-28
 
+### Fixed
+
+- The setup and options forms render on Home Assistant 2026.12. Startup
+  temperatures still round to the nearest whole degree when saved (#111).
+
 ### Development
 
 - Use registered labels in the legacy migration tests for Home Assistant
