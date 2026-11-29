@@ -54,10 +54,8 @@ _LOGGER = logging.getLogger(__name__)
 OPTIONS_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_INITIAL_TEMP): vol.All(
-            # Rounded rather than truncated to the whole degree stored.
             vol.Coerce(float),
             vol.Range(min=MIN_TEMP, max=MAX_TEMP),
-            round,
         ),
         vol.Optional(CONF_FAN_ON_CONNECT, default=False): bool,
     }
@@ -91,7 +89,7 @@ def _clean_options(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_FAN_ON_CONNECT: user_input.get(CONF_FAN_ON_CONNECT, False)
     }
     if (initial_temp := user_input.get(CONF_INITIAL_TEMP)) is not None:
-        options[CONF_INITIAL_TEMP] = initial_temp
+        options[CONF_INITIAL_TEMP] = round(initial_temp)
     for key in (CONF_AUTO_CONNECT_DELAY, CONF_DELAYED_RECONNECT_DELAY):
         if key in user_input:
             options[key] = user_input[key]

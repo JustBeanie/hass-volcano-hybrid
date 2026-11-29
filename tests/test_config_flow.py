@@ -9,8 +9,10 @@ from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.setup import async_setup_component
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.storzandbickel_ble.ble_device import (
     ConnectionFailure,
@@ -88,6 +90,29 @@ async def test_bluetooth_discovery_without_options(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {CONF_ADDRESS: ADDRESS, "model": "volcano_hybrid"}
     assert result["options"] == {CONF_FAN_ON_CONNECT: False}
+
+
+async def test_setup_options_are_serializable_over_http(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    mock_bluetooth: AsyncMock,
+) -> None:
+    """Home Assistant can send the startup temperature field to the frontend."""
+    assert await async_setup_component(hass, "config", {})
+    client = await hass_client()
+    discovery = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=SERVICE_INFO
+    )
+
+    response = await client.post(
+        f"/api/config/config_entries/flow/{discovery['flow_id']}", json={}
+    )
+
+    assert response.status == 200
+    options = await response.json()
+    assert options["type"] == FlowResultType.FORM
+    assert options["step_id"] == "options"
+    assert CONF_INITIAL_TEMP in {field["name"] for field in options["data_schema"]}
 
 
 async def test_bluetooth_discovery_of_another_device_is_rejected(
