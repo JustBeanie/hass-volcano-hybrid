@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/JustBeanie"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180" align="middle"></a>
-  <a href="CHILL.md"><img src="docs/chill-button.svg" alt="Keep it chill: the Low-Cortisol Project Standard" width="180" align="middle"></a>
+  <a href="https://github.com/JustBeanie/chill-foss/blob/main/CHILL.md"><img src="docs/chill-button.svg" alt="Keep it chill: the Low-Cortisol Project Standard" width="180" align="middle"></a>
 </p>
 
 Control a **Storz & Bickel Volcano Hybrid** vaporizer from Home Assistant over
