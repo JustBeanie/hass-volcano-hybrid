@@ -14,6 +14,7 @@ from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
     issue_registry as ir,
+    label_registry as lr,
 )
 from homeassistant.loader import IntegrationNotFound
 from homeassistant.setup import async_setup_component
@@ -60,6 +61,7 @@ def _register_legacy(hass: HomeAssistant, entry: MockConfigEntry) -> dr.DeviceEn
     entry.add_to_hass(hass)
     identifier = entry.entry_id if entry.version == 1 else FORMATTED_MAC
     area = ar.async_get(hass).async_create("Living Room")
+    label = lr.async_get(hass).async_create("Volcano")
     device_registry = dr.async_get(hass)
     device = device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
@@ -80,7 +82,7 @@ def _register_legacy(hass: HomeAssistant, entry: MockConfigEntry) -> dr.DeviceEn
             device_id=device.id,
         )
         # Customisation that only survives if the row itself is moved.
-        entity_registry.async_update_entity(row.entity_id, labels={"volcano"})
+        entity_registry.async_update_entity(row.entity_id, labels={label.label_id})
         # What Home Assistant writes for an entity whose integration is gone.
         hass.states.async_set(
             f"{domain}.{object_id}", "unavailable", {"restored": True}
@@ -106,6 +108,8 @@ async def test_legacy_entry_is_adopted_with_its_entity_ids(
     """Every old-entry shape comes across keeping entity_ids, device and area."""
     legacy: MockConfigEntry = request.getfixturevalue(fixture)
     device = _register_legacy(hass, legacy)
+    label = lr.async_get(hass).async_get_label_by_name("Volcano")
+    assert label is not None
     entity_registry = er.async_get(hass)
     row_ids = {
         f"{domain}.{object_id}": entity_registry.async_get(f"{domain}.{object_id}").id
@@ -133,7 +137,7 @@ async def test_legacy_entry_is_adopted_with_its_entity_ids(
         assert row is not None, f"{entity_id} was renamed by the adoption"
         # The same row, moved -- not a new one that happened to get the id.
         assert row.id == row_ids[entity_id]
-        assert row.labels == {"volcano"}
+        assert row.labels == {label.label_id}
         assert row.platform == DOMAIN
         assert row.config_entry_id == entry.entry_id
         assert row.unique_id == f"{FORMATTED_MAC}_{key}"

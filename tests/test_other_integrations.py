@@ -14,6 +14,7 @@ from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
     issue_registry as ir,
+    label_registry as lr,
 )
 from homeassistant.setup import async_setup_component
 import pytest
@@ -87,7 +88,10 @@ def _register(
         name="Volcano",
     )
     area = ar.async_get(hass).async_create("Living Room")
-    device = device_registry.async_update_device(device.id, area_id=area.id)
+    label = lr.async_get(hass).async_create("Volcano")
+    device = device_registry.async_update_device(
+        device.id, area_id=area.id, labels={label.label_id}
+    )
     assert device is not None
     entity_registry = er.async_get(hass)
     ids = {}
@@ -100,6 +104,7 @@ def _register(
             config_entry=entry,
             device_id=device.id,
         )
+        entity_registry.async_update_entity(row.entity_id, labels={label.label_id})
         ids[row.entity_id] = row.id
     return device, ids
 
@@ -168,6 +173,8 @@ async def test_a_savagenl_volcano_is_offered_then_moved(
     assert _issue(hass, other.entry_id) is None
 
     entity_registry = er.async_get(hass)
+    label = lr.async_get(hass).async_get_label_by_name("Volcano")
+    assert label is not None
     for entity_id, key in (
         ("climate.volcano_hybrid", "climate"),
         ("switch.volcano_hybrid_vibration", "register3"),
@@ -177,6 +184,7 @@ async def test_a_savagenl_volcano_is_offered_then_moved(
         row = entity_registry.async_get(entity_id)
         assert row is not None, entity_id
         assert row.id == ids[entity_id]
+        assert row.labels == {label.label_id}
         assert row.platform == DOMAIN
         assert row.unique_id == f"{FORMATTED_MAC}_{key}"
     assert entity_registry.async_get("binary_sensor.volcano_hybrid_heater") is None
@@ -186,6 +194,7 @@ async def test_a_savagenl_volcano_is_offered_then_moved(
     assert (DOMAIN, FORMATTED_MAC) in moved.identifiers
     assert moved.config_entry_id == entry.entry_id
     assert moved.area_id == device.area_id
+    assert moved.labels == {label.label_id}
 
 
 async def test_a_savagenl_crafty_keeps_its_family(
@@ -225,7 +234,7 @@ async def test_a_chuffnugget_volcano_is_moved(
 ) -> None:
     """Chuffnugget's address-suffixed unique_ids map across too."""
     other = _chuffnugget_entry()
-    _register(
+    device, ids = _register(
         hass,
         other,
         ADDRESS,
@@ -251,14 +260,25 @@ async def test_a_chuffnugget_volcano_is_moved(
     await _accept(hass, other.entry_id)
 
     entity_registry = er.async_get(hass)
+    label = lr.async_get(hass).async_get_label_by_name("Volcano")
+    assert label is not None
     setpoint = entity_registry.async_get("number.volcano_setpoint")
     assert setpoint is not None
+    assert setpoint.id == ids[setpoint.entity_id]
+    assert setpoint.labels == {label.label_id}
     assert setpoint.unique_id == f"{FORMATTED_MAC}_target_temperature"
     temperature = entity_registry.async_get("sensor.volcano_temp")
     assert temperature is not None
+    assert temperature.id == ids[temperature.entity_id]
+    assert temperature.labels == {label.label_id}
     assert temperature.unique_id == f"{FORMATTED_MAC}_temperature"
     assert entity_registry.async_get("button.volcano_pump_on") is None
     assert entity_registry.async_get("sensor.volcano_other") is None
+
+    moved = dr.async_get(hass).async_get(device.id)
+    assert moved is not None
+    assert moved.area_id == device.area_id
+    assert moved.labels == {label.label_id}
 
 
 # -- when nothing is offered ------------------------------------------------------
