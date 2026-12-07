@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.3] - 2026-12-07
+
+### Fixed
+
+- Home Assistant 2026.12 no longer logs a deprecation warning for
+  storzandbickel_ble at startup. The integration stopped using the `UNDEFINED`
+  alias, which Home Assistant removes in 2027.12 (#118).
+
 ## [4.4.2] - 2026-11-28
 
 ### Fixed

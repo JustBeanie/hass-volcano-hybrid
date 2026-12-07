@@ -482,6 +482,8 @@ async def test_a_detail_the_device_has_not_reported_is_not_blanked(
     assert updated is not None
     assert updated.sw_version == "V01.03.00.00"
     assert updated.serial_number == "VH38NHG700"
+    assert updated.model_id == device.model_id
+    assert updated.hw_version == device.hw_version
 
 
 # -- quiet outages, the poll cadence and the auto-connect race ---------------

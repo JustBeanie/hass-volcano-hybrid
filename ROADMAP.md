@@ -3,21 +3,19 @@
 This page describes the next releases and the ongoing work. GitHub has the
 current issue lists and progress for each [milestone](https://github.com/JustBeanie/hass-volcano-hybrid/milestones).
 
-## [4.4.2](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/11)
-
-Release as soon as compatibility with Home Assistant 2026.12 is verified. The
-2026.12 beta rejects labels that have yet to be created in the label registry.
-The legacy migration tests currently fail when setting up their label fixture.
-Reconfigure already received its 2026.12 fix in 4.1.0. [Failing beta run](https://github.com/JustBeanie/hass-volcano-hybrid/actions/runs/46208600878/job/141176937436) · [Changelog](CHANGELOG.md)
-
-- Run the dedicated Home Assistant 2026.12 job on `master`. [#106](https://github.com/JustBeanie/hass-volcano-hybrid/issues/106)
-- Fix the migration test fixture and verify that migration preserves a registered label. [#102](https://github.com/JustBeanie/hass-volcano-hybrid/issues/102)
-- Verify the supported minimum and 2026.12, record the changes, and publish the patch. [#105](https://github.com/JustBeanie/hass-volcano-hybrid/issues/105)
-
 ## [4.4.3](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/12)
 
+Release now. Home Assistant 2026.12 logs a deprecation warning at startup
+because the integration uses the `UNDEFINED` alias, which is removed in
+2027.12. The minimum supported version stays 2026.11.0. [Changelog](CHANGELOG.md)
+
+- Stop using the deprecated `UNDEFINED` alias. [#118](https://github.com/JustBeanie/hass-volcano-hybrid/issues/118)
+- Publish the patch. [#114](https://github.com/JustBeanie/hass-volcano-hybrid/issues/114)
+
+## [4.4.4](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/13)
+
 Target mid-December 2026. Pick up small, independent improvements as time
-allows. Unfinished items can roll forward.
+allows. Unfinished items can roll forward from 4.4.3.
 
 - Add the Bluetooth troubleshooting guide. [#67](https://github.com/JustBeanie/hass-volcano-hybrid/issues/67)
 - Check that the minimum Home Assistant version stays in sync across HACS, the test pin, and the blueprints. [#98](https://github.com/JustBeanie/hass-volcano-hybrid/issues/98)
