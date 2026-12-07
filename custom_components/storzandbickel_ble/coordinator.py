@@ -22,7 +22,6 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.event import async_call_later
-from homeassistant.helpers.typing import UNDEFINED
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -535,12 +534,15 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
             # No entity yet; they write what is known when they are created.
             return
         serial, firmware, model, hardware = details
+        # A detail the device has not reported keeps the registry's value.
+        # Passing that value works on every supported version; the sentinel
+        # Home Assistant offers for this was renamed in 2026.12.
         dr.async_get(self.hass).async_update_device(
             device.id,
-            serial_number=UNDEFINED if serial is None else serial,
-            sw_version=UNDEFINED if firmware is None else firmware,
-            model_id=UNDEFINED if model is None else model,
-            hw_version=UNDEFINED if hardware is None else hardware,
+            serial_number=device.serial_number if serial is None else serial,
+            sw_version=device.sw_version if firmware is None else firmware,
+            model_id=device.model_id if model is None else model,
+            hw_version=device.hw_version if hardware is None else hardware,
         )
         self._registered_details = details
 
