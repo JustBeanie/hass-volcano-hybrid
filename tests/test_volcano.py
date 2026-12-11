@@ -56,22 +56,11 @@ from .conftest import (
     ADDRESS,
     DEFAULT_READS,
     RAW_CURRENT_TEMP_HOT,
-    RAW_CURRENT_TEMP_IDLE,
     RAW_STATUS_FAN_AND_HEAT,
     RAW_STATUS_HEATING,
     FakeBleakClient,
     make_ble_device,
 )
-
-
-def test_current_temperature_is_signed() -> None:
-    """The idle sentinel decodes to -18.0 C, not 6535.6 C.
-
-    Reading these four bytes as an unsigned 16-bit value is what produced the
-    "Received unreasonable temperature reading: 6536C" log flood.
-    """
-    assert _decode_temperature(RAW_CURRENT_TEMP_IDLE) == -18.0
-    assert _decode_temperature(RAW_CURRENT_TEMP_HOT) == 205.0
 
 
 @pytest.mark.parametrize(
@@ -80,6 +69,7 @@ def test_current_temperature_is_signed() -> None:
         ("4cffffff", -18.0, -0.4),  # idle, probe has no reading
         ("70030000", 88.0, 190.4),  # cooling down after a session
         ("3a070000", 185.0, 365.0),  # target temperature
+        ("02080000", 205.0, 401.0),  # a hot reading
     ],
 )
 def test_captured_wire_values(raw: str, celsius: float, fahrenheit: float) -> None:
@@ -88,6 +78,10 @@ def test_captured_wire_values(raw: str, celsius: float, fahrenheit: float) -> No
     The 88.0 C and 185.0 C samples were read from a Volcano Hybrid at the same
     moment its Home Assistant card showed 190.4 F and 365 F, so these pin the
     decoder to observed hardware behavior rather than to our own assumptions.
+
+    The idle sentinel is a signed -18.0 C. Reading it as unsigned turns it into
+    6535.6 C, which is what produced the "Received unreasonable temperature
+    reading: 6536C" log flood.
     """
     decoded = _decode_temperature(bytes.fromhex(raw))
     assert decoded == celsius
