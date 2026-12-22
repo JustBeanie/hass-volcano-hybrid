@@ -306,6 +306,10 @@ class VolcanoHybrid(StorzBickelDevice):
         self._device_info_read_at: float | None = None
         self._no_read_failures = 0
         self._fault_seen = False
+        # How many heater and fan commands have been written, by status mask.
+        # An off compares it after its wait to see whether it is still the
+        # newest command; see _async_confirm_off.
+        self._switch_writes = {MASK_HEATER: 0, MASK_FAN: 0}
 
     @property
     def state(self) -> VolcanoState:
@@ -523,42 +527,53 @@ class VolcanoHybrid(StorzBickelDevice):
 
     # -- commands ----------------------------------------------------------
 
+    async def _async_switch(self, uuid: str, mask: int) -> int:
+        """Write a heater or fan command and return its number.
+
+        Counted only once written: an "on" that failed must not stop a lost
+        "off" from being sent again.
+        """
+        async with self._lock:
+            await self._write(uuid, bytes([0]))
+            self._switch_writes[mask] += 1
+            return self._switch_writes[mask]
+
     async def async_turn_heater_on(self) -> None:
         """Turn the heater on."""
-        async with self._lock:
-            await self._write(CHAR_HEAT_ON, bytes([0]))
+        await self._async_switch(CHAR_HEAT_ON, MASK_HEATER)
         self._set_optimistic(heater_on=True)
 
     async def async_turn_heater_off(self) -> None:
         """Turn the heater off, re-sending once if it does not take."""
-        async with self._lock:
-            await self._write(CHAR_HEAT_OFF, bytes([0]))
+        number = await self._async_switch(CHAR_HEAT_OFF, MASK_HEATER)
         self._set_optimistic(heater_on=False)
-        await self._async_confirm_off(CHAR_HEAT_OFF, MASK_HEATER)
+        await self._async_confirm_off(CHAR_HEAT_OFF, MASK_HEATER, number)
 
     async def async_turn_fan_on(self) -> None:
         """Turn the fan on."""
-        async with self._lock:
-            await self._write(CHAR_FAN_ON, bytes([0]))
+        await self._async_switch(CHAR_FAN_ON, MASK_FAN)
         self._set_optimistic(fan_on=True)
 
     async def async_turn_fan_off(self) -> None:
         """Turn the fan off, re-sending once if it does not take."""
-        async with self._lock:
-            await self._write(CHAR_FAN_OFF, bytes([0]))
+        number = await self._async_switch(CHAR_FAN_OFF, MASK_FAN)
         self._set_optimistic(fan_on=False)
-        await self._async_confirm_off(CHAR_FAN_OFF, MASK_FAN)
+        await self._async_confirm_off(CHAR_FAN_OFF, MASK_FAN, number)
 
-    async def _async_confirm_off(self, uuid: str, mask: int) -> None:
+    async def _async_confirm_off(self, uuid: str, mask: int, number: int) -> None:
         """Re-send an off command once if the device still reports it on.
 
         Read straight from the register rather than the state: the state is
         optimistic for a few seconds after a command, which is exactly the
         window this is checking. The lock is not held across the wait, so
-        other commands are not queued behind it.
+        other commands are not queued behind it. That also lets a newer
+        command in, and then "on" is what was asked for rather than a lost
+        off, so only the newest command (``number``) is checked.
         """
         await asyncio.sleep(OFF_CONFIRM_DELAY)
         async with self._lock:
+            if self._switch_writes[mask] != number:
+                return
             value = _decode_register(await self._read(CHAR_STATUS_REGISTER))
             if value is None or not value & mask:
                 return

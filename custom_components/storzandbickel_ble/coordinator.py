@@ -755,8 +755,14 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         self._async_set_interval(self.device.active_interval)
         # Publish the optimistic result straight away. The refresh below is
         # debounced, so without this the UI snaps back to the previous state
-        # for up to a full poll interval after every button press.
-        self.async_set_updated_data(self.device.state)
+        # until it runs. Listeners only, as for a push: async_set_updated_data
+        # also cancels the debouncer, which made every command poll. It is
+        # still what brings the entities back when a command reopened the link
+        # after a failed update.
+        if self.last_update_success:
+            self.async_update_listeners()
+        else:
+            self.async_set_updated_data(self.device.state)
         await self.async_request_refresh()
 
     async def async_turn_heater_on(self) -> None:

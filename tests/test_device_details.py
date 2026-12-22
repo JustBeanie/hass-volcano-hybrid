@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+import asyncio
+from collections.abc import Callable, Coroutine, Generator
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
+import pytest
 
 from custom_components.storzandbickel_ble.ble_device import (
+    DeviceConnectionError,
     _ble_device_source,
 )
 from custom_components.storzandbickel_ble.volcano import (
     CHAR_AUTO_OFF_SETTING,
     CHAR_FAN_OFF,
+    CHAR_FAN_ON,
     CHAR_HEAT_OFF,
+    CHAR_HEAT_ON,
     CHAR_MAINS_VOLTAGE,
     CHAR_MODEL,
     CHAR_STATUS_REGISTER,
@@ -63,6 +71,101 @@ async def test_an_off_that_took_is_not_repeated(
     await _device().async_turn_fan_off()
 
     assert [uuid for uuid, _ in fake_client.writes] == [CHAR_FAN_OFF]
+
+
+@pytest.fixture
+def confirm_wait() -> Generator[tuple[asyncio.Event, asyncio.Event]]:
+    """Hold an off command in its wait: (it has got there, let it go on)."""
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def _sleep(_delay: float) -> None:
+        waiting.set()
+        await release.wait()
+
+    with patch("custom_components.storzandbickel_ble.volcano.asyncio.sleep", _sleep):
+        yield waiting, release
+
+
+type Command = Callable[[VolcanoHybrid], Coroutine[Any, Any, None]]
+
+
+@pytest.mark.parametrize(
+    ("turn_off", "turn_on", "mask", "off_uuid", "on_uuid"),
+    [
+        (
+            VolcanoHybrid.async_turn_heater_off,
+            VolcanoHybrid.async_turn_heater_on,
+            MASK_HEATER,
+            CHAR_HEAT_OFF,
+            CHAR_HEAT_ON,
+        ),
+        (
+            VolcanoHybrid.async_turn_fan_off,
+            VolcanoHybrid.async_turn_fan_on,
+            MASK_FAN,
+            CHAR_FAN_OFF,
+            CHAR_FAN_ON,
+        ),
+    ],
+    ids=["heater", "fan"],
+)
+async def test_an_on_during_the_confirmation_is_kept(
+    fake_client: FakeBleakClient,
+    mock_establish_connection: AsyncMock,
+    confirm_wait: tuple[asyncio.Event, asyncio.Event],
+    turn_off: Command,
+    turn_on: Command,
+    mask: int,
+    off_uuid: str,
+    on_uuid: str,
+) -> None:
+    """Switched back on while an off is being checked, it stays on."""
+    waiting, release = confirm_wait
+    device = _device()
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        group.create_task(turn_off(device))
+        await waiting.wait()
+        await turn_on(device)
+        release.set()
+
+    assert [uuid for uuid, _ in fake_client.writes] == [off_uuid, on_uuid]
+    assert int.from_bytes(fake_client.reads[CHAR_STATUS_REGISTER], "little") & mask
+
+
+async def test_the_other_output_does_not_stop_a_resend(
+    fake_client: FakeBleakClient,
+    mock_establish_connection: AsyncMock,
+    confirm_wait: tuple[asyncio.Event, asyncio.Event],
+) -> None:
+    """A fan command, or a heater-on that failed, leaves a lost off to resend."""
+    waiting, release = confirm_wait
+    device = _device()
+    real_write = fake_client.write_gatt_char
+
+    async def _write(uuid: str, data: bytes, response: bool = True) -> None:
+        """Lose the heater-off, and refuse the heater-on."""
+        if uuid == CHAR_HEAT_ON:
+            raise BleakError("nope")
+        await real_write(uuid, data, response)
+        if uuid == CHAR_HEAT_OFF:
+            fake_client.reads[CHAR_STATUS_REGISTER] = MASK_HEATER.to_bytes(2, "little")
+
+    fake_client.write_gatt_char = _write  # type: ignore[method-assign]
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        group.create_task(device.async_turn_heater_off())
+        await waiting.wait()
+        await device.async_turn_fan_on()
+        with pytest.raises(DeviceConnectionError):
+            await device.async_turn_heater_on()
+        release.set()
+
+    assert [uuid for uuid, _ in fake_client.writes] == [
+        CHAR_HEAT_OFF,
+        CHAR_FAN_ON,
+        CHAR_HEAT_OFF,
+    ]
 
 
 async def test_model_and_mains_are_read(

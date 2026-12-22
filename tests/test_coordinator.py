@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -11,8 +12,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.storzandbickel_ble.ble_device import (
     ConnectionFailure,
@@ -53,6 +55,44 @@ async def test_command_failure_raises_a_translated_error(
 
     assert err.value.translation_key == "command_failed"
     assert err.value.translation_domain == DOMAIN
+
+
+async def test_a_run_of_commands_shares_its_polls(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """One poll straight away and one after the cooldown, not one per command."""
+    coordinator = loaded_entry.runtime_data
+    device = coordinator.device
+
+    with patch.object(device, "async_update", wraps=device.async_update) as update:
+        for target in (180, 185, 190):
+            await coordinator.async_set_temperature(target)
+            # Every command still shows at once, whether or not it polled.
+            assert hass.states.get(CLIMATE).attributes["temperature"] == target
+        assert update.await_count == 1
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+        await hass.async_block_till_done()
+        assert update.await_count == 2
+
+
+async def test_a_command_brings_entities_back_after_a_failed_update(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """A command that got through shows the device available before any poll."""
+    coordinator = loaded_entry.runtime_data
+    with patch.object(
+        coordinator.device,
+        "async_update",
+        side_effect=DeviceConnectionError("gone", ConnectionFailure.NOT_VISIBLE),
+    ):
+        await coordinator.async_refresh()
+    assert hass.states.get(CLIMATE).state == "unavailable"
+
+    with patch.object(coordinator, "async_request_refresh"):
+        await coordinator.async_turn_heater_on()
+
+    assert hass.states.get(CLIMATE).state == "heat"
 
 
 async def test_unavailable_is_logged_once_and_recovery_once(
