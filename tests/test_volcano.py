@@ -231,6 +231,52 @@ async def test_optimistic_window_survives_a_stale_notification(
     assert device.state.heater_on is True
 
 
+async def test_heater_and_fan_commands_in_the_window_keep_both(
+    mock_establish_connection: object, fake_client: FakeBleakClient
+) -> None:
+    """A fan command inside the window does not drop the heater's value.
+
+    The heater is commanded at t=100 and the fan at t=101, so their windows
+    close at 103 and 104 respectively. Each output must hold its own value
+    until its own expiry, regardless of the other output's command.
+    """
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    await device.async_update()
+
+    fan_only = MASK_FAN.to_bytes(2, "little")
+    clock = [100.0]
+    with patch("custom_components.storzandbickel_ble.volcano.time") as fake_time:
+        fake_time.monotonic.side_effect = lambda: clock[0]
+
+        await device.async_turn_heater_on()
+        clock[0] = 101.0
+        await device.async_turn_fan_on()
+
+        # The register reports fan only: the heater bit is stale.
+        device._apply_status_register(fan_only)
+        assert device.state.heater_on is True
+        assert device.state.fan_on is True
+
+        # Just before the heater's window closes, it still holds.
+        clock[0] = 102.9
+        device._apply_status_register(fan_only)
+        assert device.state.heater_on is True
+        assert device.state.fan_on is True
+
+        # The heater's window has closed; the fan's has not.
+        clock[0] = 103.0
+        device._apply_status_register(fan_only)
+        assert device.state.heater_on is False
+        assert device.state.fan_on is True
+
+        # Now the fan's window has closed too, so the register is trusted.
+        clock[0] = 104.0
+        device._apply_status_register(b"\x00\x00")
+        assert device.state.heater_on is False
+        assert device.state.fan_on is False
+
+
 async def test_connect_without_a_ble_device_raises() -> None:
     """Connecting with no advertisement in hand is an explicit error."""
     device = VolcanoHybrid(ADDRESS)

@@ -301,8 +301,8 @@ class VolcanoHybrid(StorzBickelDevice):
         """Initialize the client for ``address``."""
         super().__init__(address, VolcanoState())
         self._state: VolcanoState
-        self._optimistic: dict[str, bool] = {}
-        self._optimistic_until = 0.0
+        # Output name -> (commanded value, monotonic time the window closes).
+        self._optimistic: dict[str, tuple[bool, float]] = {}
         self._device_info_read_at: float | None = None
         self._no_read_failures = 0
         self._fault_seen = False
@@ -348,9 +348,9 @@ class VolcanoHybrid(StorzBickelDevice):
         heater = bool(value & MASK_HEATER)
         fan = bool(value & MASK_FAN)
 
-        if time.monotonic() < self._optimistic_until:
-            heater = self._optimistic.get("heater_on", heater)
-            fan = self._optimistic.get("fan_on", fan)
+        now = time.monotonic()
+        heater = self._trusted_value("heater_on", heater, now)
+        fan = self._trusted_value("fan_on", fan, now)
 
         changed = (heater, fan, value) != (
             self._state.heater_on,
@@ -364,11 +364,26 @@ class VolcanoHybrid(StorzBickelDevice):
         return changed
 
     def _set_optimistic(self, **values: bool) -> None:
-        """Trust an explicit command over the status register for a few seconds."""
-        self._optimistic = values
-        self._optimistic_until = time.monotonic() + OPTIMISTIC_WINDOW
+        """Trust an explicit command over the status register for a few seconds.
+
+        Each output keeps its own value and expiry, so a command to one output
+        neither drops nor extends the window of another.
+        """
+        expires = time.monotonic() + OPTIMISTIC_WINDOW
         for key, value in values.items():
+            self._optimistic[key] = (value, expires)
             setattr(self._state, key, value)
+
+    def _trusted_value(self, output: str, reported: bool, now: float) -> bool:
+        """Return the commanded value for ``output`` while its window is open."""
+        entry = self._optimistic.get(output)
+        if entry is None:
+            return reported
+        value, expires = entry
+        if now >= expires:
+            del self._optimistic[output]
+            return reported
+        return value
 
     # -- polling -----------------------------------------------------------
 
