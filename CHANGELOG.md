@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cooldown ends (#124).
 - Turning the heater or fan back on within a second of turning it off no
   longer switches it off again (#125).
+- A heater command followed by a fan command within 3 seconds, or the other way
+  around, no longer briefly shows the first one as undone (#127).
 
 ## [4.4.3] - 2026-12-07
 
