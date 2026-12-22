@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -11,8 +12,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.storzandbickel_ble.ble_device import (
     ConnectionFailure,
@@ -410,6 +412,72 @@ async def test_a_connected_push_does_not_postpone_the_next_poll(
     assert set_data.call_count == 0
     assert reschedule.call_count == 0
     assert notify.call_count == 1
+
+
+async def test_commands_inside_the_cooldown_poll_once_then_once_more(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """A burst of commands costs one immediate poll and one debounced poll.
+
+    Publishing each command's result with async_set_updated_data cancelled the
+    refresh debouncer's cooldown, so every command polled at once -- five
+    commands, five polls. Only the first should poll straight away; the rest
+    fold into one trailing poll when the cooldown ends.
+    """
+    coordinator = loaded_entry.runtime_data
+    # Let whatever cooldown setup left behind run out first.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+    await hass.async_block_till_done()
+
+    with (
+        patch.object(
+            coordinator.device,
+            "async_update",
+            AsyncMock(return_value=coordinator.device.state),
+        ) as poll,
+        patch.object(
+            coordinator.device, "async_set_target_temperature", AsyncMock()
+        ),
+    ):
+        for celsius in (180, 185, 190, 195, 200):
+            await coordinator.async_set_temperature(celsius)
+        assert poll.call_count == 1
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))
+        await hass.async_block_till_done()
+
+    assert poll.call_count == 2
+
+
+async def test_a_command_after_a_failed_update_brings_entities_back(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """The first command after an outage makes the entities available at once.
+
+    Publishing a command's result with async_update_listeners alone would leave
+    last_update_success False, so the entities stay unavailable until a poll
+    succeeds. Here the follow-up poll is held back, so only the publish can
+    bring them back.
+    """
+    coordinator = loaded_entry.runtime_data
+    with patch.object(
+        coordinator.device,
+        "async_update",
+        AsyncMock(
+            side_effect=DeviceConnectionError("gone", ConnectionFailure.NOT_VISIBLE)
+        ),
+    ):
+        await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+
+    with (
+        patch.object(coordinator.device, "async_set_target_temperature", AsyncMock()),
+        patch.object(coordinator, "async_request_refresh", AsyncMock()),
+    ):
+        await coordinator.async_set_temperature(190)
+
+    assert coordinator.last_update_success is True
+    assert hass.states.get(CLIMATE).state != "unavailable"
 
 
 async def test_the_interval_follows_whether_the_device_is_working(
