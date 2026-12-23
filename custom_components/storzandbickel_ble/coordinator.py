@@ -30,6 +30,7 @@ from .ble_device import (
     ConnectNotWantedError,
     DeviceConnectionError,
     DeviceState,
+    SettingNotConfirmedError,
     StorzBickelDevice,
 )
 from .const import (
@@ -748,6 +749,10 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
                 translation_domain=DOMAIN,
                 translation_key="command_failed",
                 translation_placeholders={"error": str(err)},
+            ) from err
+        except SettingNotConfirmedError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="setting_not_confirmed"
             ) from err
         # Any command means someone is using the device, so drop back to the
         # fast cadence before publishing -- otherwise turning the heater on from

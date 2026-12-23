@@ -123,6 +123,8 @@ async def test_the_base_class_only_shares_the_link() -> None:
     ):
         with pytest.raises(NotImplementedError):
             await getattr(device, method)(*args)
+    with pytest.raises(NotImplementedError):
+        device._apply_setting("uuid", b"")
 
     state = DeviceState(heater_on=True)
     assert state.target_reached is None

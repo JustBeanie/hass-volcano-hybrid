@@ -110,11 +110,11 @@ R2_ERROR_FLAGS: dict[int, str] = {
 # Status register 3 (PRJSTAT3): hardware settings.
 MASK_VIBRATION_OFF = 0x0400  # inverted: clear means vibration is on
 
-# Registers 2 and 3 take a four-byte little-endian word: the mask sets those
-# bits, the mask plus this flag clears them. Register 1 does NOT accept it --
+# Registers 2 and 3 take a four-byte little-endian word: the mask plus this flag
+# sets those bits, the mask alone clears them. Register 1 does NOT accept it --
 # a write there fails to latch, can stop the pump and leaves a shadow value in
 # the register until a mains power cycle -- so it is never written at all.
-REGISTER_CLEAR_FLAG = 0x00010000
+REGISTER_SET_FLAG = 0x00010000
 WRITABLE_REGISTERS = frozenset({CHAR_REGISTER2, CHAR_REGISTER3})
 
 # Fault codes logged in the error history, as decimal numbers.
@@ -621,34 +621,33 @@ class VolcanoHybrid(StorzBickelDevice):
         self._state.auto_off_minutes = value
 
     async def _write_register_bits(self, uuid: str, mask: int, set_: bool) -> None:
-        """Set or clear ``mask`` in status register 2 or 3, then read it back.
+        """Set or clear ``mask`` in status register 2 or 3, and confirm it.
 
-        Assumes the lock is held. Reading back means the state shows what the
-        device latched rather than what was asked for: the front panel changes
-        these settings too, and a rejected write must not look accepted.
+        Reading back means the state shows what the device latched rather than
+        what was asked for: the front panel changes these settings too, and a
+        rejected write must not look accepted.
         """
         if uuid not in WRITABLE_REGISTERS:
             raise ValueError(f"{uuid} does not accept set/clear writes")
-        word = mask if set_ else REGISTER_CLEAR_FLAG | mask
-        await self._write(uuid, struct.pack("<I", word))
-        number = 2 if uuid == CHAR_REGISTER2 else 3
-        self._apply_register(number, await self._read(uuid))
+        word = REGISTER_SET_FLAG | mask if set_ else mask
+        await self._async_change_setting(
+            uuid, mask, set_, lambda: self._write(uuid, struct.pack("<I", word))
+        )
+
+    def _apply_setting(self, uuid: str, raw: bytes) -> None:
+        """Store register 2 or 3 after a settings write."""
+        self._apply_register(2 if uuid == CHAR_REGISTER2 else 3, raw)
 
     async def async_set_display_while_cooling(self, enabled: bool) -> None:
         """Keep the display on while cooling. The bit is inverted."""
-        async with self._lock:
-            await self._write_register_bits(
-                CHAR_REGISTER2, MASK_DISPLAY_COOLING_OFF, not enabled
-            )
+        await self._write_register_bits(
+            CHAR_REGISTER2, MASK_DISPLAY_COOLING_OFF, not enabled
+        )
 
     async def async_set_display_fahrenheit(self, enabled: bool) -> None:
         """Show Fahrenheit (True) or Celsius (False) on the device."""
-        async with self._lock:
-            await self._write_register_bits(CHAR_REGISTER2, MASK_FAHRENHEIT, enabled)
+        await self._write_register_bits(CHAR_REGISTER2, MASK_FAHRENHEIT, enabled)
 
     async def async_set_vibration(self, enabled: bool) -> None:
         """Enable or disable vibration. The bit is inverted."""
-        async with self._lock:
-            await self._write_register_bits(
-                CHAR_REGISTER3, MASK_VIBRATION_OFF, not enabled
-            )
+        await self._write_register_bits(CHAR_REGISTER3, MASK_VIBRATION_OFF, not enabled)

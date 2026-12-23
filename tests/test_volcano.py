@@ -6,6 +6,7 @@ lock in the decoding bugs that were fixed in the rewrite.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 from bleak.exc import BleakError
@@ -13,8 +14,10 @@ import pytest
 
 from custom_components.storzandbickel_ble.ble_device import (
     ADAPTER_CACHE_RESET_AFTER,
+    SETTING_READS,
     ConnectionFailure,
     DeviceConnectionError,
+    SettingNotConfirmedError,
     _decode_firmware,
     _decode_int,
     _decode_string,
@@ -649,12 +652,12 @@ async def test_a_new_fault_rereads_the_history(
 @pytest.mark.parametrize(
     ("method", "enabled", "uuid", "word"),
     [
-        ("async_set_vibration", True, CHAR_REGISTER3, 0x00010400),
-        ("async_set_vibration", False, CHAR_REGISTER3, 0x00000400),
-        ("async_set_display_while_cooling", True, CHAR_REGISTER2, 0x00011000),
-        ("async_set_display_while_cooling", False, CHAR_REGISTER2, 0x00001000),
-        ("async_set_display_fahrenheit", True, CHAR_REGISTER2, 0x00000200),
-        ("async_set_display_fahrenheit", False, CHAR_REGISTER2, 0x00010200),
+        ("async_set_vibration", True, CHAR_REGISTER3, 0x00000400),
+        ("async_set_vibration", False, CHAR_REGISTER3, 0x00010400),
+        ("async_set_display_while_cooling", True, CHAR_REGISTER2, 0x00001000),
+        ("async_set_display_while_cooling", False, CHAR_REGISTER2, 0x00011000),
+        ("async_set_display_fahrenheit", True, CHAR_REGISTER2, 0x00010200),
+        ("async_set_display_fahrenheit", False, CHAR_REGISTER2, 0x00000200),
     ],
 )
 async def test_setting_writes_the_set_clear_word(
@@ -686,9 +689,98 @@ async def test_a_rejected_setting_is_not_reported_as_applied(
     await device.async_update()
     fake_client.write_gatt_char = AsyncMock()  # accepts, changes nothing
 
-    await device.async_set_display_fahrenheit(True)
+    with (
+        patch.object(device, "_read", wraps=device._read) as read,
+        pytest.raises(SettingNotConfirmedError),
+    ):
+        await device.async_set_display_fahrenheit(True)
+
+    assert read.await_count == SETTING_READS
+    assert fake_client.write_gatt_char.await_count == 1
+    assert device.state.display_fahrenheit is False
+
+
+async def test_a_setting_applied_late_is_confirmed(
+    mock_establish_connection: object, fake_client: FakeBleakClient
+) -> None:
+    """The register may show the new bit a moment after the write."""
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    await device.async_update()
+    before, after = bytes(4), MASK_FAHRENHEIT.to_bytes(4, "little")
+
+    with patch.object(device, "_read", AsyncMock(side_effect=[before, after])):
+        await device.async_set_display_fahrenheit(True)
+
+    assert device.state.display_fahrenheit is True
+
+
+@pytest.mark.parametrize("answer", [None, b"", b"\x00"])
+async def test_a_failed_read_back_confirms_nothing(
+    mock_establish_connection: object,
+    fake_client: FakeBleakClient,
+    answer: bytes | None,
+) -> None:
+    """Not even a cleared bit, and the last known register is kept."""
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    fake_client.reads[CHAR_REGISTER2] = MASK_FAHRENHEIT.to_bytes(4, "little")
+    await device.async_update()
+
+    with (
+        patch.object(device, "_read", AsyncMock(return_value=answer)),
+        pytest.raises(SettingNotConfirmedError),
+    ):
+        await device.async_set_display_fahrenheit(False)
+
+    assert device.state.display_fahrenheit is True
+
+
+async def test_a_link_lost_during_the_check_confirms_nothing(
+    mock_establish_connection: object, fake_client: FakeBleakClient
+) -> None:
+    """The write was sent, so this is not a command that could not be sent."""
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    await device.async_update()
+    lost = DeviceConnectionError("gone", ConnectionFailure.NOT_VISIBLE)
+
+    with (
+        patch.object(device, "_read", AsyncMock(side_effect=lost)),
+        pytest.raises(SettingNotConfirmedError),
+    ):
+        await device.async_set_vibration(False)
+
+
+async def test_a_newer_command_ends_an_older_check(
+    mock_establish_connection: object, fake_client: FakeBleakClient
+) -> None:
+    """The lock is free between reads, and only the last command is checked."""
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    await device.async_update()
+    waiting, resume = asyncio.Event(), asyncio.Event()
+
+    async def _wait(_delay: float) -> None:
+        waiting.set()
+        await resume.wait()
+
+    device_write = fake_client.write_gatt_char
+    fake_client.write_gatt_char = AsyncMock()  # the first write is ignored
+    with patch("custom_components.storzandbickel_ble.ble_device.asyncio.sleep", _wait):
+        older = asyncio.create_task(device.async_set_display_fahrenheit(True))
+        await waiting.wait()
+        assert not device._lock.locked()
+        fake_client.write_gatt_char = device_write
+        # Another bit of the same register is not a newer command for this one,
+        # but the same bit is.
+        await device.async_set_display_while_cooling(False)
+        await device.async_set_display_fahrenheit(False)
+        resume.set()
+        await older
 
     assert device.state.display_fahrenheit is False
+    assert device.state.display_while_cooling is False
 
 
 async def test_status_register_1_is_never_written(
@@ -699,9 +791,8 @@ async def test_status_register_1_is_never_written(
     device.set_ble_device(make_ble_device())
     await device.async_update()
 
-    async with device._lock:
-        with pytest.raises(ValueError):
-            await device._write_register_bits(CHAR_STATUS_REGISTER, MASK_HEATER, True)
+    with pytest.raises(ValueError):
+        await device._write_register_bits(CHAR_STATUS_REGISTER, MASK_HEATER, True)
     assert not fake_client.writes
 
 

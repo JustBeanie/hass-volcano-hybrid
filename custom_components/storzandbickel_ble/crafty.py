@@ -332,38 +332,53 @@ class CraftyDevice(StorzBickelDevice):
         self._state.led_brightness = value
 
     async def _async_write_status2(self, mask: int, set_: bool) -> None:
-        """Read-modify-write status register 2 as a whole word.
+        """Read-modify-write status register 2. Assumes the lock is held.
 
         The find bit is dropped from every write but Find's own. It stays set
         for the 30 s the device buzzes, so writing back the word as read
         within that window could start the buzz again or make it last longer.
         """
+        current = _decode_int(await self._read(CHAR_STATUS2))
+        if current is None:
+            raise DeviceConnectionError(
+                "Could not read the settings register",
+                ConnectionFailure.WRITE_FAILED,
+            )
+        if mask != MASK_FIND:
+            current &= ~MASK_FIND
+        word = (current | mask) if set_ else (current & ~mask)
+        await self._write(CHAR_STATUS2, struct.pack("<H", word & 0xFFFF))
+
+    async def _async_set_status2_bit(self, mask: int, set_: bool) -> None:
+        """Change one setting in status register 2, and confirm it."""
         self._require_control()
-        async with self._lock:
-            current = _decode_int(await self._read(CHAR_STATUS2))
-            if current is None:
-                raise DeviceConnectionError(
-                    "Could not read the settings register",
-                    ConnectionFailure.WRITE_FAILED,
-                )
-            if mask != MASK_FIND:
-                current &= ~MASK_FIND
-            word = (current | mask) if set_ else (current & ~mask)
-            await self._write(CHAR_STATUS2, struct.pack("<H", word & 0xFFFF))
-            self._apply(CHAR_STATUS2, await self._read(CHAR_STATUS2))
+        await self._async_change_setting(
+            CHAR_STATUS2, mask, set_, lambda: self._async_write_status2(mask, set_)
+        )
+
+    def _apply_setting(self, uuid: str, raw: bytes) -> None:
+        """Store status register 2 after a settings write."""
+        self._apply(uuid, raw)
 
     async def async_set_vibration(self, enabled: bool) -> None:
         """Turn vibration on or off (inverted bit)."""
-        await self._async_write_status2(MASK_VIBRATION_OFF, not enabled)
+        await self._async_set_status2_bit(MASK_VIBRATION_OFF, not enabled)
 
     async def async_set_charge_led(self, enabled: bool) -> None:
         """Turn the charge LED on or off (inverted bit)."""
-        await self._async_write_status2(MASK_CHARGE_LED_OFF, not enabled)
+        await self._async_set_status2_bit(MASK_CHARGE_LED_OFF, not enabled)
 
     async def async_set_auto_ble_shutdown(self, enabled: bool) -> None:
         """Let the device switch Bluetooth off when idle, or keep it on."""
-        await self._async_write_status2(MASK_AUTO_BLE_SHUTDOWN, enabled)
+        await self._async_set_status2_bit(MASK_AUTO_BLE_SHUTDOWN, enabled)
 
     async def async_find(self) -> None:
-        """Make a Crafty+ buzz for thirty seconds."""
-        await self._async_write_status2(MASK_FIND, True)
+        """Make a Crafty+ buzz for thirty seconds.
+
+        Not confirmed like a setting: the bit is a trigger, which the device
+        clears itself.
+        """
+        self._require_control()
+        async with self._lock:
+            await self._async_write_status2(MASK_FIND, True)
+            self._apply(CHAR_STATUS2, await self._read(CHAR_STATUS2))

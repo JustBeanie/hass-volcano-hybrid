@@ -395,6 +395,9 @@
     "command_failed": {
       "message": "The command could not be sent to the device: {error}"
     },
+    "setting_not_confirmed": {
+      "message": "The device did not confirm the new setting, so it may not have changed."
+    },
     "no_device": {
       "message": "No Volcano is set up and loaded."
     },

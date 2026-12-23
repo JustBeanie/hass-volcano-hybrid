@@ -44,7 +44,7 @@ from custom_components.storzandbickel_ble.volcano import (
     CHAR_TARGET_TEMP,
     MASK_FAN,
     MASK_HEATER,
-    REGISTER_CLEAR_FLAG,
+    REGISTER_SET_FLAG,
     WRITABLE_REGISTERS,
 )
 
@@ -171,13 +171,11 @@ class FakeBleakClient:
             return
 
         if uuid in WRITABLE_REGISTERS:
-            # The set/clear word: the mask sets bits, mask | 0x10000 clears them.
+            # The set/clear word: mask | 0x10000 sets bits, the mask clears them.
             word = int.from_bytes(data, "little")
             mask = word & 0xFFFF
             register = int.from_bytes(self.reads[uuid][:2], "little")
-            register = (
-                register & ~mask if word & REGISTER_CLEAR_FLAG else register | mask
-            )
+            register = register | mask if word & REGISTER_SET_FLAG else register & ~mask
             self.reads[uuid] = register.to_bytes(4, "little")
             return
 
@@ -224,6 +222,15 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 def no_off_confirm_wait() -> Generator[None]:
     """Check an off command straight away instead of a second later."""
     with patch("custom_components.storzandbickel_ble.volcano.OFF_CONFIRM_DELAY", 0):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_setting_retry_wait() -> Generator[None]:
+    """Read a setting back again straight away instead of half a second later."""
+    with patch(
+        "custom_components.storzandbickel_ble.ble_device.SETTING_RETRY_DELAY", 0
+    ):
         yield
 
 
