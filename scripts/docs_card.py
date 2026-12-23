@@ -4,7 +4,10 @@ from pathlib import Path
 
 from mkdocs.structure.files import File
 
-FRONTEND = Path(__file__).resolve().parents[1] / "custom_components/storzandbickel_ble/frontend"
+FRONTEND = (
+    Path(__file__).resolve().parents[1]
+    / "custom_components/storzandbickel_ble/frontend"
+)
 
 
 def on_files(files, config):
