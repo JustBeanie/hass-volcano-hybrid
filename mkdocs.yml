@@ -2,14 +2,21 @@ site_name: Storz & Bickel BLE
 site_description: Control a Storz & Bickel Volcano Hybrid from Home Assistant over local Bluetooth
 site_url: https://justbeanie.github.io/hass-volcano-hybrid/
 repo_url: https://github.com/JustBeanie/hass-volcano-hybrid
-repo_name: JustBeanie/hass-volcano-hybrid
+repo_name: hass-volcano-hybrid
 edit_uri: edit/master/docs/
 strict: true
 
 theme:
   name: beanie
-  logo: images/icon.png
-  favicon: images/icon.png
+  custom_dir: overrides
+  logo: images/mark.svg
+  favicon: images/mark.svg
+
+hooks:
+  - scripts/docs_card.py
+
+extra_css:
+  - assets/onyx.css
 
 plugins:
   - material/search

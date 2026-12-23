@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 88" fill="#ff991f">
+  <title>Volcano with connected vapor and circuit branches</title>
+  <path d="M38 11 Q50 -4 62 11 L94 58 Q107 81 81 81 H19 Q-7 81 6 58Z" fill="#081722" stroke="#ff991f" stroke-width="4"/>
+  <g fill="none" stroke="#ff991f" stroke-width="4.6" stroke-linecap="round">
+    <path d="M50 80V45 M50 70L30 54 M50 60L70 44"/>
+    <path d="M50 45C30 34 50 29 43 19 M50 45C50 35 65 32 55 18"/>
+  </g>
+  <circle cx="50" cy="45" r="5.5"/>
+  <circle cx="30" cy="54" r="5.5"/>
+  <circle cx="70" cy="44" r="5.5"/>
+</svg>

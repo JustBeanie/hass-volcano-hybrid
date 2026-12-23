@@ -6,9 +6,9 @@ name: Docs
 on:
   push:
     branches: [master]
-    paths: ["docs/**", "mkdocs.yml", "requirements-docs.txt", ".github/workflows/docs.yaml"]
+    paths: ["docs/**", "overrides/**", "scripts/docs_card.py", "custom_components/storzandbickel_ble/frontend/**", "mkdocs.yml", "requirements-docs.txt", ".github/workflows/docs.yaml"]
   pull_request:
-    paths: ["docs/**", "mkdocs.yml", "requirements-docs.txt", ".github/workflows/docs.yaml"]
+    paths: ["docs/**", "overrides/**", "scripts/docs_card.py", "custom_components/storzandbickel_ble/frontend/**", "mkdocs.yml", "requirements-docs.txt", ".github/workflows/docs.yaml"]
   workflow_dispatch:
 
 permissions:
