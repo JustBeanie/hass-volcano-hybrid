@@ -286,7 +286,8 @@ config entry was left retrying setup because the device was off at startup.
 ## Blueprints
 
 Ready-made scripts and an automation. Select **Import**, choose your device,
-and they are ready to run; nothing has to be edited.
+and they are ready to run; nothing has to be edited. These and the
+[examples](examples/) are based on what I use with my own Volcano Hybrid.
 
 | Blueprint | Kind | What it does | |
 | --- | --- | --- | --- |

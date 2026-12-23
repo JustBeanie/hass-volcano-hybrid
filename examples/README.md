@@ -5,6 +5,7 @@
 
 Working automations and scripts built on this integration, kept here rather than
 in the README because they are longer than a snippet and depend on each other.
+They are based on what I use with my own Volcano Hybrid.
 
 They use the entity IDs from the setup they were written on
 (`climate.s_b_volcano_h`, `switch.s_b_volcano_h_fan`, …). Yours will differ —
