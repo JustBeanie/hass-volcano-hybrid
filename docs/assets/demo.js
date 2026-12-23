@@ -37,6 +37,7 @@ customElements.define("ha-icon", PreviewIcon);
 customElements.define("ha-state-icon", class extends PreviewIcon {});
 
 const hass = {
+  config: { unit_system: { temperature: "°F" } },
   entities: {
     [climate]: { ...entry, entity_id: climate },
     [ready]: { ...entry, entity_id: ready, translation_key: "ready" },
@@ -55,7 +56,7 @@ const hass = {
 function render() {
   clearTimeout(timer);
   const heating = state.mode === "heat";
-  const goal = heating ? state.target : 22;
+  const goal = heating ? state.target : 72;
   const reached = heating && state.current === state.target;
   card.hass = {
     ...hass,
@@ -76,14 +77,14 @@ function render() {
   status.textContent = reached ? "Demo · Ready" : heating ? "Demo · Adjusting" : "Demo · Heat off";
   if (goal !== state.current) {
     timer = setTimeout(() => {
-      state.current += Math.max(-5, Math.min(5, goal - state.current));
+      state.current += Math.max(-9, Math.min(9, goal - state.current));
       render();
     }, 400);
   }
 }
 
 function reset() {
-  state = { current: 125, target: 185, mode: "heat", fan: "off" };
+  state = { current: 250, target: 365, mode: "heat", fan: "off" };
   // Replacing the instance also cancels any pending, debounced target change.
   card = document.createElement("storzandbickel-card");
   card.setConfig({ device_id: "preview", name: "Volcano Hybrid" });
