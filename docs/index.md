@@ -13,7 +13,7 @@ hide:
 
 ## Try the dashboard card
 
-Pick a preset, adjust the target a degree at a time, or toggle the fan. Watch the heat bar turn green when the simulated device reaches its target.
+Pick a preset, nudge the target up or down, or toggle the fan. Watch the heat bar turn green when the simulated device reaches its target.
 
 This demo runs in your browser. It never connects to a device.
 
