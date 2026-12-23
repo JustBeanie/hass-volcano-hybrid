@@ -57,6 +57,19 @@ async def test_command_failure_raises_a_translated_error(
     assert err.value.translation_domain == DOMAIN
 
 
+async def test_an_unconfirmed_setting_raises_a_translated_error(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """A setting the device ignores fails the action, with its own message."""
+    fake_client.write_gatt_char = AsyncMock()  # accepts, changes nothing
+
+    with pytest.raises(HomeAssistantError) as err:
+        await loaded_entry.runtime_data.async_set_vibration(False)
+
+    assert err.value.translation_key == "setting_not_confirmed"
+    assert err.value.translation_domain == DOMAIN
+
+
 async def test_a_run_of_commands_shares_its_polls(
     hass: HomeAssistant, loaded_entry: MockConfigEntry
 ) -> None:

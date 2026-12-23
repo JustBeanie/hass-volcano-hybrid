@@ -15,7 +15,7 @@ coroutine -- ``asyncio.Lock`` is not reentrant.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
@@ -56,6 +56,12 @@ ADAPTER_CACHE_RESET_AFTER = 3
 DEVICE_INFO_INTERVAL = 600.0
 
 
+# How often a written setting is read back before giving up on it, and the pause
+# between reads, for firmware that applies a write a moment later.
+SETTING_READS = 3
+SETTING_RETRY_DELAY = 0.5
+
+
 class ConnectionFailure(StrEnum):
     """Why the device could not be reached.
 
@@ -91,6 +97,13 @@ class DeviceConnectionError(Exception):
         """
         super().__init__(message)
         self.kind = kind
+
+
+class SettingNotConfirmedError(Exception):
+    """Raised when the device took a settings write but never showed it.
+
+    Not a ``DeviceConnectionError``: the write was sent and acknowledged.
+    """
 
 
 class ConnectNotWantedError(DeviceConnectionError):
@@ -263,6 +276,9 @@ class StorzBickelDevice:
         self._static_info_read = False
         self._notifications_started = False
         self._last_read_error: str | None = None
+        # Writes per setting (characteristic, bit), so a check can tell that a
+        # newer command has replaced the one it is checking.
+        self._setting_writes: dict[tuple[str, int], int] = {}
         # How often the link has been torn down and rebuilt, and how many of
         # those also cleared the adapter's cache. Shown on the link-health
         # sensor so the self-healing can be seen working.
@@ -554,6 +570,58 @@ class StorzBickelDevice:
                 await client.disconnect()
             except (BleakError, TimeoutError, EOFError) as err:
                 _LOGGER.debug("%s: disconnect failed: %s", self.address, err)
+
+    # -- settings bits -----------------------------------------------------
+
+    async def _async_change_setting(
+        self, uuid: str, mask: int, set_: bool, write: Callable[[], Awaitable[None]]
+    ) -> None:
+        """Change one settings bit with ``write``, then read it back to confirm.
+
+        A device can acknowledge a write and still ignore it, so the command
+        only succeeds once the register shows the bit. The first read shares
+        the lock with the write; the lock is not held across the waits, so
+        other commands are not queued behind them. That also lets a newer
+        command for the same bit in, and then its own check is the one that
+        counts.
+        """
+        key = (uuid, mask)
+        async with self._lock:
+            await write()
+            number = self._setting_writes.get(key, 0) + 1
+            self._setting_writes[key] = number
+            if await self._setting_applied(uuid, mask, set_):
+                return
+        for _ in range(SETTING_READS - 1):
+            await asyncio.sleep(SETTING_RETRY_DELAY)
+            async with self._lock:
+                if self._setting_writes[key] != number:
+                    return
+                if await self._setting_applied(uuid, mask, set_):
+                    return
+        raise SettingNotConfirmedError(
+            f"{self.address} did not confirm 0x{mask:04x} in {uuid}"
+        )
+
+    async def _setting_applied(self, uuid: str, mask: int, set_: bool) -> bool:
+        """Read a settings register and return whether the bit is as asked.
+
+        Assumes the lock is held. A read that fails confirms nothing, and
+        leaves the last known value in place.
+        """
+        try:
+            raw = await self._read(uuid)
+        except DeviceConnectionError as err:
+            _LOGGER.debug("%s: could not check %s: %s", self.address, uuid, err)
+            return False
+        if raw is None or len(raw) < 2:
+            return False
+        self._apply_setting(uuid, raw)
+        return bool(int.from_bytes(raw[:2], "little") & mask) == set_
+
+    def _apply_setting(self, uuid: str, raw: bytes) -> None:
+        """Store a settings register that was read back."""
+        raise NotImplementedError
 
     # -- GATT primitives (lock must already be held) -----------------------
 

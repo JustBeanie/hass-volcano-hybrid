@@ -250,12 +250,12 @@ async def test_switches_drive_the_device(
     assert CHAR_HEAT_ON in written
     assert CHAR_FAN_ON in written
     assert hass.states.get("switch.s_b_volcano_h_vibration").state == "off"
-    # Both settings are inverted bits, so "off" SETS them (no clear flag).
-    assert (CHAR_REGISTER3, (0x0400).to_bytes(4, "little")) in fake_client.writes
-    assert (CHAR_REGISTER2, (0x1000).to_bytes(4, "little")) in fake_client.writes
+    # Both settings are inverted bits, so "off" SETS them (0x10000 flag).
+    assert (CHAR_REGISTER3, (0x10400).to_bytes(4, "little")) in fake_client.writes
+    assert (CHAR_REGISTER2, (0x11000).to_bytes(4, "little")) in fake_client.writes
     assert hass.states.get("switch.s_b_volcano_h_display_while_cooling").state == "off"
     # Fahrenheit is a plain bit: "on" sets it.
-    assert (CHAR_REGISTER2, (0x0200).to_bytes(4, "little")) in fake_client.writes
+    assert (CHAR_REGISTER2, (0x10200).to_bytes(4, "little")) in fake_client.writes
     assert hass.states.get("switch.s_b_volcano_h_display_fahrenheit").state == "on"
 
 

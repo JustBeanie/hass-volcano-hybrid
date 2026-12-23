@@ -10,6 +10,7 @@ import pytest
 from custom_components.storzandbickel_ble.ble_device import (
     ConnectionFailure,
     DeviceConnectionError,
+    SettingNotConfirmedError,
 )
 from custom_components.storzandbickel_ble.crafty import (
     CHAR_AUTO_OFF_COUNTDOWN,
@@ -373,6 +374,34 @@ async def test_find_still_sets_its_own_bit(
     await device.async_find()
 
     assert fake_client.writes == [(CHAR_STATUS2, _u16(MASK_TARGET_REACHED | MASK_FIND))]
+
+
+async def test_a_setting_the_device_ignores_is_an_error(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """An acknowledged write that changes nothing must not look applied."""
+    device = _device()
+    await device.async_update()
+    fake_client.write_gatt_char = AsyncMock()  # accepts, changes nothing
+
+    with pytest.raises(SettingNotConfirmedError):
+        await device.async_set_vibration(False)
+
+    assert fake_client.write_gatt_char.await_count == 1
+    assert device.state.vibration is True
+
+
+async def test_find_is_not_confirmed(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """Its bit is a trigger, which may be clear again by the time it is read."""
+    device = _device()
+    await device.async_update()
+    fake_client.write_gatt_char = AsyncMock()  # the bit never shows
+
+    await device.async_find()
+
+    assert fake_client.write_gatt_char.await_count == 1
 
 
 async def test_a_boost_changed_on_the_device_survives_a_target_change(
