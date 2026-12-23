@@ -76,7 +76,7 @@
   letter-spacing: -.035em;
   margin: .6rem 0 1rem;
 }
-.guide-links, .reference-links ul {
+.guide-links, .md-typeset .reference-links ul:not([hidden]) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1rem;
@@ -92,8 +92,8 @@
 .guide-links h3 a:not(.headerlink), .reference-links li a { display: block; }
 .guide-links h3 a:not(.headerlink)::after, .reference-links li a::after { content: "→"; float: right; }
 .guide-links p { margin-bottom: 0; }
-.reference-links ul { list-style: none; margin-left: 0; }
-.reference-links ul li { margin: 0; border-bottom: 1px solid var(--seam); padding-bottom: .6rem; }
+.md-typeset .reference-links ul:not([hidden]) { list-style: none; margin-left: 0; }
+.md-typeset .reference-links ul:not([hidden]) li { margin: 0; border-bottom: 1px solid var(--seam); padding-bottom: .6rem; }
 .reference-links li a { text-decoration: none; }
 .device-list div {
   display: flex;
@@ -152,7 +152,7 @@
   .alpine h1 { font-size: clamp(2rem, 10.75vw, 3.25rem); }
   .alpine-copy p { max-width: 53ch; margin: .7rem 0 1rem; }
   .alpine .md-button { padding: .5rem .7rem; font-size: .76rem; }
-  .guide-row, .guide-links, .reference-links ul { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .guide-row, .guide-links, .md-typeset .reference-links ul:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .guide-row p { max-width: none; }
 }
 @media (max-width: 400px) {

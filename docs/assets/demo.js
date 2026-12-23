@@ -41,6 +41,7 @@ const hass = {
     [climate]: { ...entry, entity_id: climate },
     [ready]: { ...entry, entity_id: ready, translation_key: "ready" },
   },
+  localize: (key) => key === "component.storzandbickel_ble.entity.switch.fan.name" ? "Fan" : undefined,
   formatEntityState: () => "Off",
   formatEntityAttributeValue: () => state.current > state.target ? "Cooling" : "Heating",
   callService(_domain, service, data) {
