@@ -17,6 +17,7 @@ hooks:
 
 extra_css:
   - assets/onyx.css
+  - assets/layers.css
 
 plugins:
   - material/search

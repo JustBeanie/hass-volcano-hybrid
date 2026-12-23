@@ -1,6 +1,7 @@
 {% extends "main.html" %}
 {% block hero %}
 <section class="alpine" aria-labelledby="intro">
+  {% include "scene.html" %}
   <div class="alpine-inner md-grid">
     <div class="alpine-copy">
       <span class="eyebrow">Home Assistant integration</span>
@@ -16,5 +17,6 @@
 {% endblock %}
 {% block scripts %}
   {{ super() }}
+  <script type="module" src="{{ 'assets/layers.js' | url }}"></script>
   <script type="module" src="{{ 'assets/demo.js' | url }}"></script>
 {% endblock %}
