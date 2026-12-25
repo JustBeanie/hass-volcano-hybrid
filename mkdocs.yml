@@ -17,12 +17,13 @@ hooks:
 
 extra_css:
   - assets/onyx.css
-  - assets/layers.css
 
 plugins:
   - material/search
   - beanie:
       yarn: ember
+      card: images/card.jpg
+      card_alt: A Volcano Hybrid on a mountain ledge in front of a large orange sun
       # The Volcano, two to a repeat, with vapor over each one.
       chart: |
         ................
