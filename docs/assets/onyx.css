@@ -7,6 +7,7 @@
   --chalk-soft: #bfd1d9;
   --yarn: #ff912e;
   --yarn-light: #ffb469;
+  --ground: #031422;
   --md-default-bg-color--light: #07192499;
   --md-default-fg-color--lighter: #bfd1d966;
   --md-default-fg-color--lightest: #bfd1d924;
@@ -32,12 +33,6 @@
   height: 3px;
   background: linear-gradient(90deg, #f96514, #ffc075 22%, #164453 65%, var(--night));
 }
-.alpine {
-  background: #031422 url("../images/onyx.webp") center center / cover no-repeat;
-  border-bottom: 1px solid var(--seam);
-}
-.alpine-inner { padding: clamp(2rem, 6vw, 5rem) 1.2rem; }
-.alpine-copy { max-width: 45%; }
 .eyebrow {
   display: block;
   color: var(--yarn-light);
@@ -45,18 +40,27 @@
   letter-spacing: .14em;
   text-transform: uppercase;
 }
-.alpine h1 {
-  font: 700 clamp(2rem, 5.7vw, 4.05rem)/1 "Bricolage Grotesque", system-ui, sans-serif;
-  color: var(--chalk);
-  letter-spacing: -.03em;
-  margin: .9rem 0;
+/* The banner. Its ridges are one picture, cut along the ridge lines so that they scroll at different speeds. */
+.bn-banner {
+  --title-size: clamp(2rem, 5.7vw, 4.05rem);
+  --title-size-small: clamp(2rem, 10.75vw, 3.25rem);
 }
-.alpine h1 span { color: var(--yarn); }
-.alpine-copy p { font-size: .94rem; line-height: 1.48; max-width: 40ch; margin: 1rem 0 1.5rem; }
-.alpine .md-button:not(.md-button--primary) { background: #071924da; border-color: #6a8695; }
-.alpine ~ .md-main .md-main__inner { margin-top: 0; }
-.alpine ~ .md-main .md-content__inner > h1 { display: none; }
-.alpine ~ .md-main .md-content__inner::before { display: none; }
+.bn-banner__copy::before {
+  content: "Home Assistant integration";
+  display: block;
+  margin-bottom: .9rem;
+  color: var(--yarn-light);
+  font: 700 .65rem/1.4 var(--md-code-font-family), monospace;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.bn-banner .md-button:not(.md-button--primary, :hover, :focus) { border-color: #6a8695; }
+.bn-banner + .bn-knit { display: none; }
+.bn-scene img:nth-child(2) { clip-path: polygon(0% 80.964%,30.041% 64.153%,37.088% 55.006%,43.724% 47.095%,51.183% 37.33%,56.584% 33.375%,58.745% 35.6%,59.877% 38.319%,60.391% 38.195%,61.78% 36.465%,62.963% 38.813%,64.198% 39.555%,65.226% 37.948%,66.101% 36.465%,66.564% 36.341%,67.233% 35.105%,68.364% 36.588%,69.239% 38.319%,70.165% 39.308%,71.193% 39.679%,72.222% 41.533%,73.251% 42.645%,73.92% 42.522%,74.588% 41.656%,75.309% 43.14%,76.286% 44.005%,77.263% 45.241%,77.881% 44.994%,78.704% 43.387%,79.475% 42.398%,80.144% 40.915%,81.276% 40.544%,81.996% 39.061%,82.819% 37.701%,83.899% 36.959%,85.031% 36.341%,85.648% 36.094%,86.78% 34.24%,87.86% 35.105%,89.095% 35.476%,89.918% 36.465%,90.535% 36.588%,91.358% 35.6%,92.335% 34.611%,96.451% 25.587%,100% 27.194%,100% 100%,0% 100%); }
+.bn-scene img:nth-child(3) { clip-path: polygon(0% 81.706%,2.4691% 80.099%,4.1667% 81.088%,7.0988% 78.616%,12.037% 84.672%,18.621% 81.088%,20.628% 79.234%,24.28% 84.054%,31.842% 78.368%,35.031% 79.852%,39.198% 75.525%,42.387% 72.435%,44.599% 72.559%,47.119% 75.278%,50.412% 73.548%,53.498% 74.907%,57.15% 74.289%,60.391% 76.143%,67.284% 71.075%,73.663% 75.031%,77.675% 72.682%,85.597% 69.221%,92.078% 63.041%,96.708% 57.602%,100% 55.995%,100% 100%,0% 100%); }
+.bn-scene img:nth-child(4) { clip-path: polygon(25.977% 100%,28.961% 97.775%,31.584% 95.179%,34.671% 93.449%,36.626% 91.718%,37.912% 88.257%,38.837% 86.403%,40.072% 85.414%,41.77% 85.167%,43.776% 82.077%,45.885% 80.841%,47.222% 80.47%,48.663% 80.841%,50.72% 79.11%,51.903% 79.604%,53.498% 80.717%,54.733% 80.717%,56.121% 81.953%,55.916% 74.289%,55.195% 73.795%,55.195% 69.839%,65.175% 33.375%,65.175% 30.408%,66.839% 29.713%,70.499% 29.481%,74.159% 29.713%,75.823% 30.408%,75.823% 33.375%,85.905% 69.839%,85.905% 73.795%,85.185% 74.289%,84.928% 84.549%,87.14% 84.425%,89.455% 83.684%,91.152% 83.807%,93.107% 83.189%,94.187% 83.436%,96.656% 86.156%,100% 87.886%,100% 100%); }
+.bn-banner ~ .md-main .md-main__inner { margin-top: 0; }
+.bn-banner ~ .md-main .md-content__inner::before { display: none; }
 .guide-row, .guide-block {
   padding: clamp(2rem, 5.5vw, 4rem) 0;
   border-bottom: 1px solid var(--seam);
@@ -132,26 +136,10 @@
 .demo-tools button { color: var(--yarn-light); cursor: pointer; white-space: nowrap; }
 .demo-tools button:hover { text-decoration: underline; }
 @media (min-width: 801px) {
-  .alpine-inner {
-    background: linear-gradient(90deg, #01142322, #01142399 36%, #011423cc 47%, transparent 57%);
-  }
-}
-@media (min-width: 1550px) {
-  .alpine { background-size: auto 100%; background-position: calc(50% + 1rem) center; }
-  .alpine-inner { min-height: 31rem; display: flex; align-items: center; }
-}
-@media (max-width: 1050px) {
-  .alpine { background-position: 54% center; }
-  .alpine-copy { max-width: 49%; }
-  .alpine-copy p { font-size: .84rem; }
+  .bn-banner p { max-width: 40ch; font-size: .94rem; }
+  .bn-landscape::after { background: linear-gradient(90deg, #01142322, #01142399 36%, #011423cc 47%, transparent 57%); }
 }
 @media (max-width: 800px) {
-  .alpine { background-size: 151% auto; background-position: 90% bottom; }
-  .alpine-inner { padding: 1.65rem 1rem calc(62vw + .7rem); background: linear-gradient(#031422 0%, #031422 calc(100% - 62vw), transparent calc(100% - 44vw)); }
-  .alpine-copy { max-width: 100%; }
-  .alpine h1 { font-size: clamp(2rem, 10.75vw, 3.25rem); }
-  .alpine-copy p { max-width: 53ch; margin: .7rem 0 1rem; }
-  .alpine .md-button { padding: .5rem .7rem; font-size: .76rem; }
   .guide-row, .guide-links, .md-typeset .reference-links ul:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .guide-row p { max-width: none; }
 }

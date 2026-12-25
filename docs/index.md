@@ -4,6 +4,21 @@ title: Storz & Bickel BLE for Home Assistant
 hide:
   - navigation
   - toc
+hero:
+  title: Storz &amp; Bickel
+  accent: Bluetooth LE
+  text: Control your Volcano Hybrid from Home Assistant. Set the temperature, switch on the fan, and get notified when it’s ready. Everything runs locally.
+  size: [1944, 809]
+  layers: # docs/assets/onyx.css cuts out the ridges
+    - images/ridges.webp
+    - images/ridges.webp
+    - images/ridges.webp
+    - images/onyx.webp
+  actions:
+    - label: Install with HACS ↗
+      url: install/
+    - label: Try the card ↓
+      url: "#demo"
 ---
 
 <section class="guide-row" id="demo" markdown>

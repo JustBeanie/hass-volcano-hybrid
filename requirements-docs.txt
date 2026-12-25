@@ -1,1 +1,1 @@
-beanie-docs-theme @ git+https://github.com/JustBeanie/beanie-docs-theme@v0.1.0
+beanie-docs-theme @ git+https://github.com/JustBeanie/beanie-docs-theme@v0.2.0
