@@ -18,6 +18,7 @@ from typing import Any, ClassVar
 from .ble_device import (
     ADAPTER_CACHE_RESET_AFTER,
     DEVICE_INFO_INTERVAL,
+    WORD,
     ConnectionFailure,
     DeviceConnectionError,
     DeviceState,
@@ -152,6 +153,9 @@ FAULT_CODES: dict[int, tuple[str, str]] = {
 # a nonsense number.
 TEMP_INVALID_BELOW = 0.0
 
+# The screen brightness is a percentage.
+MAX_BRIGHTNESS = 100
+
 # How long an explicit heater/fan command is trusted over the status register.
 # BLE notifications lag the write by a beat; without this the UI snaps back.
 OPTIMISTIC_WINDOW = 3.0
@@ -273,9 +277,9 @@ class VolcanoState(DeviceState):
 
 def _decode_register(raw: bytes | None) -> int | None:
     """Decode a status register to its 16-bit word."""
-    if not raw or len(raw) < 2:
+    if not raw or len(raw) < WORD:
         return None
-    return int.from_bytes(raw[:2], "little")
+    return int.from_bytes(raw[:WORD], "little")
 
 
 def _decode_history(text: str | None) -> list[int] | None:
@@ -512,7 +516,7 @@ class VolcanoHybrid(StorzBickelDevice):
         # On the slow cycle: only our own command, which is applied straight
         # away, or the device's menu changes it.
         brightness = _decode_int(await self._read(CHAR_BRIGHTNESS))
-        if brightness is not None and 0 <= brightness <= 100:
+        if brightness is not None and 0 <= brightness <= MAX_BRIGHTNESS:
             self._state.brightness = brightness
 
         hours = _decode_int(await self._read(CHAR_HOURS_OF_OPERATION))
@@ -653,7 +657,7 @@ class VolcanoHybrid(StorzBickelDevice):
 
     async def async_set_brightness(self, percent: int) -> None:
         """Set the screen brightness as a percentage."""
-        value = max(0, min(100, int(percent)))
+        value = max(0, min(MAX_BRIGHTNESS, int(percent)))
         async with self._link():
             await self._write(CHAR_BRIGHTNESS, struct.pack("<H", value))
         self._state.brightness = value

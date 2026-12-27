@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Development
 
+- A [protocol table](docs/PROTOCOL.md) with the source of every characteristic,
+  command and bit, which a test compares with the code (#59), and a guide to
+  [how the code works](docs/architecture.md) (#100).
+- Ruff also checks complexity, magic values and pylint's rules (#61).
 - Tests check that the minimum Home Assistant version is the same everywhere it
   is written (#98).
 - The prerelease test runs fail when Home Assistant reports a deprecation in

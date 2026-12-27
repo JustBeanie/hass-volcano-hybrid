@@ -51,6 +51,8 @@ nav:
       - Entities and triggers: entities.md
       - Actions: actions.md
       - How data is updated: updates.md
+      - How the code works: architecture.md
+      - Protocol: PROTOCOL.md
   - Troubleshooting: troubleshooting.md
 
 validation:

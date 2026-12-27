@@ -127,6 +127,11 @@ and the reason, then notes the new test version under `### Development`:
 
 ## Coding guidelines
 
+- [How the code works](docs/architecture.md) follows one update and one command
+  through the files, and says where to test each.
+- A new UUID, command or bit mask needs a row in
+  [docs/PROTOCOL.md](docs/PROTOCOL.md) with its source and how sure it is.
+  `tests/test_protocol_traceability.py` fails without one.
 - Match the surrounding style; `ruff format` decides layout, so do not argue
   with it.
 - Keep the BLE layer — `ble_device.py` and the family modules `volcano.py`,

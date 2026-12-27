@@ -69,6 +69,12 @@ def _issue_id(entry: StorzBickelConfigEntry, key: str) -> str:
 
 
 @callback
+def _async_is_reload(data: dict[str, Any]) -> bool:
+    """Return whether a call reloads automations or scripts."""
+    return data.get("domain") in USER_DOMAINS and data.get("service") == SERVICE_RELOAD
+
+
+@callback
 def async_setup_deprecations(
     hass: HomeAssistant, entry: StorzBickelConfigEntry
 ) -> None:
@@ -120,12 +126,6 @@ def async_setup_deprecations(
     @callback
     def _async_users_changed(_event: Event[EventStateChangedData]) -> None:
         debouncer.async_schedule_call()
-
-    @callback
-    def _async_is_reload(data: dict[str, Any]) -> bool:
-        return data.get("domain") in USER_DOMAINS and (
-            data.get("service") == SERVICE_RELOAD
-        )
 
     @callback
     def _async_reloaded(_event: Event[dict[str, Any]]) -> None:

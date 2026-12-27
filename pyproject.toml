@@ -35,19 +35,24 @@ select = [
     "A",     # builtins shadowing
     "ASYNC", # async correctness
     "B",     # bugbear
+    "C90",   # functions that have grown too complex
     "C4",    # comprehensions
     "D",     # docstrings
     "E",     # pycodestyle errors
     "F",     # pyflakes
     "I",     # import sorting
     "N",     # naming
+    "PERF",
     "PGH",   # blanket noqa / type ignore
+    "PL",    # pylint, magic values in comparisons among them
     "RUF",
     "SIM",
     "T20",   # no print
     "TRY",   # exception anti-patterns
     "UP",    # pyupgrade
     "W",
+    # Not EM: moving every message to a variable of its own makes a raise
+    # longer without making it clearer, the same reason TRY003 is ignored.
 ]
 ignore = [
     "D203",   # incompatible with D211
@@ -57,7 +62,23 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D100", "D103", "SLF001"]
+# A test compares with the value it expects, and takes the fixtures it needs.
+"tests/*" = [
+    "C901",
+    "D100",
+    "D103",
+    "PLR0913",
+    "PLR0917",
+    "PLR2004",
+    "SLF001",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 6
+max-positional-args = 6
 
 [tool.ruff.lint.isort]
 force-sort-within-sections = true

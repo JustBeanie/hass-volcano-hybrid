@@ -26,10 +26,11 @@ _NUMBERS = re.compile(r"\d+")
 
 def parse_firmware_version(raw: str | None) -> tuple[int, int] | None:
     """Return (major, minor) from a reported version such as "V01.03.00.00"."""
-    numbers = _NUMBERS.findall(raw or "")
-    if len(numbers) < 2:
-        return None
-    return int(numbers[0]), int(numbers[1])
+    match _NUMBERS.findall(raw or ""):
+        case [major, minor, *_]:
+            return int(major), int(minor)
+        case _:
+            return None
 
 
 def format_firmware_version(version: tuple[int, int]) -> str:

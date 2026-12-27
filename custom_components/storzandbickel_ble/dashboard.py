@@ -30,8 +30,8 @@ async def async_register_card(hass: HomeAssistant) -> None:
         return
 
     # Imported here: neither is loaded on an installation without them.
-    from homeassistant.components.frontend import add_extra_js_url
-    from homeassistant.components.http import StaticPathConfig
+    from homeassistant.components.frontend import add_extra_js_url  # noqa: PLC0415
+    from homeassistant.components.http import StaticPathConfig  # noqa: PLC0415
 
     integration = await async_get_integration(hass, DOMAIN)
     await hass.http.async_register_static_paths(

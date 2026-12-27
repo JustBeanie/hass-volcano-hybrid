@@ -225,11 +225,18 @@ def _bit(value: int | None, mask: int) -> bool | None:
     return None if value is None else bool(value & mask)
 
 
+# The sizes values come in, in bytes.
+WORD = 2
+DOUBLE_WORD = 4
+# A firmware version sent as numbers: major, minor and patch, one byte each.
+PACKED_VERSION = 3
+
+
 def _decode_int(raw: bytes | None, *, signed: bool = False) -> int | None:
     """Decode a little-endian integer of whatever width the device sent."""
     if not raw:
         return None
-    width = 4 if len(raw) >= 4 else 2 if len(raw) >= 2 else 1
+    width = next((size for size in (DOUBLE_WORD, WORD) if len(raw) >= size), 1)
     return int.from_bytes(raw[:width], "little", signed=signed)
 
 
@@ -257,7 +264,7 @@ def _decode_firmware(raw: bytes | None) -> str | None:
     text = _decode_string(raw)
     if text and (text.startswith("V") or "." in text):
         return text
-    if len(raw) >= 3:
+    if len(raw) >= PACKED_VERSION:
         return f"V{raw[0]:02d}.{raw[1]:02d}.{raw[2]}"
     return f"V{raw.hex()}"
 
@@ -732,10 +739,10 @@ class StorzBickelDevice:
         except DeviceConnectionError as err:
             _LOGGER.debug("%s: could not check %s: %s", self.address, uuid, err)
             return False
-        if raw is None or len(raw) < 2:
+        if raw is None or len(raw) < WORD:
             return False
         self._apply_setting(uuid, raw)
-        return bool(int.from_bytes(raw[:2], "little") & mask) == set_
+        return bool(int.from_bytes(raw[:WORD], "little") & mask) == set_
 
     def _apply_setting(self, uuid: str, raw: bytes) -> None:
         """Store a settings register that was read back."""
