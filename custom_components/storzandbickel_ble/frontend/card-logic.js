@@ -146,8 +146,9 @@ const entityName = (hass, domain, key, fallback) =>
  *
  * A portable has a sensor for the time it switches off, and the time left is
  * counted down to that. Without it, the seconds left that the portable
- * reports are used as they stand. The Volcano Hybrid reports only the delay it is set to, so the time left is
- * worked out from when the heater was turned on and marked `estimated`. The
+ * reports are used as they stand. The Volcano Hybrid reports only the delay
+ * it is set to, so the time left is worked out from when the heater was
+ * turned on and marked `estimated`. The
  * device's own timer may restart when it is used, so the real switch-off is
  * at or after the estimate, not before -- unless Home Assistant restarted
  * while it was heating, which moves "turned on" to the restart.
