@@ -23,25 +23,26 @@ with the diagnostics download attached, even if everything works. The
 They also behave differently from the Volcano in one way that matters: they are
 battery devices that switch Bluetooth off when idle. Their entities show as
 unavailable while the device sleeps and come back when it wakes, without errors or
-repairs. The **Permanent Bluetooth** switch (Crafty and Veazy) keeps Bluetooth on, at the
+repairs. The **Permanent Bluetooth** switch keeps Bluetooth on, at the
 cost of battery life.
 
 ## Entities on the portable devices
 
 Every device gets the climate entity, the heater switch, the target-temperature
-number, Ready, Link health, Auto-connect, the reconnect buttons, the temperature,
+number, Ready, Link health, Auto-connect, the reconnect buttons, the
 signal-strength and connected-via sensors, the (deprecated) serial number and
 firmware sensors, and the device triggers. On top of that:
 
 | | Crafty | Venty | Veazy |
 | --- | --- | --- | --- |
-| Battery, auto-off countdown | ✓ | ✓ | ✓ |
+| Battery, switch-off time | ✓ | ✓ | ✓ |
 | Boost temperature | ✓ | ✓ | ✓ |
 | Superboost temperature | | ✓ | ✓ |
 | Boost / superboost active | ✓ | Heater mode sensor | Heater mode sensor |
 | Vibration | ✓ | ✓ | ✓ |
 | Brightness | LED, 0–100 % | Display, 1–9 | Display, 1–9 |
-| Find device (button) | Crafty+ only | ✓ | ✓ |
+| Find device (button) | Crafty+ only | Firmware V01.12 or newer | ✓ |
+| Temperature | ✓ | Not reported | Not reported |
 | Error, needs factory reset | ✓ | | |
 | Charge LED | ✓ | | |
 | Charging | ✓ | ✓ | ✓ |
@@ -50,7 +51,7 @@ firmware sensors, and the device triggers. On top of that:
 | Bootloader mode | | ✓ | ✓ |
 | Display °F, charge optimization, charge limit, boost on display, boost never times out | | ✓ | ✓ |
 | Total heating and charging time | Heating (hours) | ✓ | ✓ |
-| Permanent Bluetooth | ✓ | | ✓ |
+| Permanent Bluetooth | ✓ | Firmware V01.12 or newer | ✓ |
 | Color | | | ✓ |
 
 On the Crafty, Charging, battery health, cycles, voltage and current come from

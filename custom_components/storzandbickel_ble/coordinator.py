@@ -726,19 +726,25 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
 
         Uses the device's own signal, plus the temperature: the bit is not
         cleared by a small rise in the target, so on its own it can still be
-        set from the last target. Aborts if the heater goes off, the target is
+        set from the last target. A device that never says how hot it is only
+        has the signal. Aborts if the heater goes off, the target is
         changed by someone else, or the link drops -- none of those ends with
         this target reached.
         """
         target = self.device.state.target_temperature
 
+        def hot_enough(state: DeviceState) -> bool:
+            return (
+                state.current_temperature is not None
+                and target is not None
+                and state.current_temperature >= target - REACHED_TOLERANCE
+            )
+
         def _settled(state: DeviceState) -> bool:
             return bool(
                 state.heater_on
                 and state.target_reached
-                and state.current_temperature is not None
-                and target is not None
-                and state.current_temperature >= target - REACHED_TOLERANCE
+                and (hot_enough(state) or not self.device.reports_temperature)
             )
 
         def _abort(state: DeviceState) -> str | None:

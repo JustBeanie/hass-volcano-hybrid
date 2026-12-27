@@ -22,7 +22,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 import logging
 from typing import Any, ClassVar
@@ -175,6 +175,40 @@ class DeviceState:
         return self.heater_on or self.fan_on
 
 
+# How far a new reading of the countdown may move the switch-off time before it
+# counts as a new time. Readings are whole seconds and take a moment to arrive.
+AUTO_OFF_JITTER = timedelta(seconds=5)
+
+
+@dataclass
+class PortableState(DeviceState):
+    """What the battery devices report on top of that."""
+
+    boost_offset: float | None = None
+    battery: int | None = None
+    # Seconds until the device switches its heater off by itself.
+    auto_off_countdown: int | None = None
+    # The same as a time, which stays put while the countdown runs.
+    auto_off_deadline: datetime | None = None
+
+    @property
+    def auto_off_at(self) -> datetime | None:
+        """Return when the device will switch its heater off, while it is on."""
+        return self.auto_off_deadline if self.heater_on else None
+
+    def note_auto_off(self) -> None:
+        """Work out the switch-off time from a countdown that was just read."""
+        if not self.heater_on or not self.auto_off_countdown:
+            self.auto_off_deadline = None
+            return
+        deadline = datetime.now(UTC) + timedelta(seconds=self.auto_off_countdown)
+        if (
+            self.auto_off_deadline is None
+            or abs(deadline - self.auto_off_deadline) > AUTO_OFF_JITTER
+        ):
+            self.auto_off_deadline = deadline
+
+
 def _ble_device_source(ble_device: BLEDevice) -> str | None:
     """Return the adapter or proxy a BLEDevice was heard through.
 
@@ -269,6 +303,8 @@ class StorzBickelDevice:
     # Portable devices switch Bluetooth off when idle. For them "not visible"
     # is the normal state, not something to raise a repair about.
     sleeps: ClassVar[bool] = False
+    # Whether the device says how hot it is, rather than only when it is ready.
+    reports_temperature: ClassVar[bool] = True
     # The highest target the device accepts, in degrees Celsius.
     max_temp: ClassVar[int] = MAX_TEMP
 

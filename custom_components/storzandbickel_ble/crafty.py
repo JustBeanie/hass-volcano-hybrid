@@ -21,7 +21,7 @@ from .ble_device import (
     DEVICE_INFO_INTERVAL,
     ConnectionFailure,
     DeviceConnectionError,
-    DeviceState,
+    PortableState,
     StorzBickelDevice,
     _bit,
     _clamp_boost,
@@ -118,13 +118,10 @@ FAHRENHEIT_ABOVE = PORTABLE_MAX_TEMP * 10
 
 
 @dataclass
-class CraftyState(DeviceState):
+class CraftyState(PortableState):
     """Snapshot of a Crafty's state."""
 
-    boost_offset: float | None = None
-    battery: int | None = None
     led_brightness: int | None = None
-    auto_off_countdown: int | None = None
     hours_of_operation: int | None = None
     minutes_of_operation: int | None = None
     status1: int | None = None
@@ -349,10 +346,14 @@ class CraftyDevice(StorzBickelDevice):
             return False
         changed = bool(getattr(state, name) != value)
         setattr(state, name, value)
+        if uuid == CHAR_AUTO_OFF_COUNTDOWN:
+            state.note_auto_off()
         if uuid == CHAR_STATUS1:
             heater = bool(_bit(state.status1, MASK_HEATER))
             changed = changed or state.heater_on != heater
             state.heater_on = heater
+            if not heater:
+                state.auto_off_deadline = None
             if _bit(state.status1, MASK_READY):
                 state.ready_bit_seen = True
         return changed
@@ -489,6 +490,7 @@ class CraftyDevice(StorzBickelDevice):
         async with self._link():
             await self._write(CHAR_HEAT_OFF, b"\x00\x00")
         self._state.heater_on = False
+        self._state.auto_off_deadline = None
 
     async def async_set_target_temperature(self, celsius: float) -> None:
         """Set the target, then rewrite the boost the way the app does.

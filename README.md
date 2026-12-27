@@ -76,25 +76,26 @@ with the diagnostics download attached, even if everything works. The
 They also behave differently from the Volcano in one way that matters: they are
 battery devices that switch Bluetooth off when idle. Their entities show as
 unavailable while the device sleeps and come back when it wakes, without errors or
-repairs. The **Permanent Bluetooth** switch (Crafty and Veazy) keeps Bluetooth on, at the
+repairs. The **Permanent Bluetooth** switch keeps Bluetooth on, at the
 cost of battery life.
 
 ### Entities on the portable devices
 
 Every device gets the climate entity, the heater switch, the target-temperature
-number, Ready, Link health, Auto-connect, the reconnect buttons, the temperature,
+number, Ready, Link health, Auto-connect, the reconnect buttons, the
 signal-strength and connected-via sensors, the (deprecated) serial number and
 firmware sensors, and the device triggers. On top of that:
 
 | | Crafty | Venty | Veazy |
 | --- | --- | --- | --- |
-| Battery, auto-off countdown | ✓ | ✓ | ✓ |
+| Battery, switch-off time | ✓ | ✓ | ✓ |
 | Boost temperature | ✓ | ✓ | ✓ |
 | Superboost temperature | | ✓ | ✓ |
 | Boost / superboost active | ✓ | Heater mode sensor | Heater mode sensor |
 | Vibration | ✓ | ✓ | ✓ |
 | Brightness | LED, 0–100 % | Display, 1–9 | Display, 1–9 |
-| Find device (button) | Crafty+ only | ✓ | ✓ |
+| Find device (button) | Crafty+ only | Firmware V01.12 or newer | ✓ |
+| Temperature | ✓ | Not reported | Not reported |
 | Error, needs factory reset | ✓ | | |
 | Charge LED | ✓ | | |
 | Charging | ✓ | ✓ | ✓ |
@@ -103,7 +104,7 @@ firmware sensors, and the device triggers. On top of that:
 | Bootloader mode | | ✓ | ✓ |
 | Display °F, charge optimization, charge limit, boost on display, boost never times out | | ✓ | ✓ |
 | Total heating and charging time | Heating (hours) | ✓ | ✓ |
-| Permanent Bluetooth | ✓ | | ✓ |
+| Permanent Bluetooth | ✓ | Firmware V01.12 or newer | ✓ |
 | Color | | | ✓ |
 
 On the Crafty, Charging, battery health, cycles, voltage and current come from
@@ -420,7 +421,7 @@ device itself, so it still works when Home Assistant, Bluetooth or an
 automation does not. Set the Volcano's **Auto-off time** to the shortest delay
 that suits how you use it (20 to 180 minutes here). Don't raise it to cover a
 long session; switch the heater on again instead. A portable uses its own
-auto-off, and its **Auto-off countdown** shows how long is left.
+auto-off, and its **Switches off at** sensor shows when.
 
 What it does to fail safe, and what it does not:
 
@@ -576,13 +577,13 @@ comes from advertisements, stay available.
 
 ### Deprecated sensors
 
-These seven duplicate something else and are **deprecated, removed in the 2027
+These eight duplicate something else and are **deprecated, removed in the 2027
 readiness release**. If an automation or script still uses one, a repair under
 **Settings → System → Repairs** names its replacement and what uses it. It
 clears by itself once nothing does, or when the sensor is disabled or deleted.
 A sensor nothing uses raises no repair, but Home Assistant can't see
 dashboards, so check those yourself, then disable the sensor. A new install
-creates all seven disabled.
+creates all eight disabled.
 
 | Sensor | Use instead |
 | --- | --- |
@@ -593,6 +594,7 @@ creates all seven disabled.
 | `sensor.<name>_serial_number` (every device) | **Serial number** on the device page |
 | `sensor.<name>_firmware_version` (every device) | **Firmware** on the device page, or the firmware update entity's installed version |
 | `sensor.<name>_ble_firmware_version` | **Hardware** on the device page |
+| `sensor.<name>_auto_off_countdown` (portables) | `sensor.<name>_switches_off_at`, a time instead of the seconds left |
 
 The climate entity's action is **Heating** until the device reports the target
 reached and **Idle** while it holds, from the same device signal as Ready.
@@ -608,9 +610,11 @@ Under the device in the automation editor:
 | Lost its Bluetooth connection | A link that was up stops answering | `kind`, the failure shape |
 | Bluetooth connection restored | It comes back | `outage_seconds` |
 
-Each fires once per change, never for the state found at startup. *Reached* follows
-the device's own rule: lowering the target never clears it, so it fires again only
-after the target is raised by 3 °C or more or the heater is switched off and on.
+Each fires once per change, never for the state found at startup. *Reached* fires
+once per heat-up: the device dipping a little and recovering doesn't fire it
+again. A Volcano follows its own rule on top of that: lowering the target never
+clears it, so it fires again only after the target is raised by 3 °C or more or
+the heater is switched off and on.
 
 ## Actions
 

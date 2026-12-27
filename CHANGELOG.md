@@ -15,11 +15,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cycles**, plus **battery voltage** and **current**, which are disabled by
   default and read only while enabled (#139). Worked out by other projects on
   one or two Crafty+, so unconfirmed here.
+- **Switches off at** on the portables: when the device will turn its heater off
+  by itself. Unlike the countdown in seconds, it doesn't add a row to the
+  database on every reading (#133).
+- **Venty: Permanent Bluetooth**, from firmware V01.12 (#138).
 - Diagnostics list what the device serves over Bluetooth, and a Crafty's
   battery and power values (#53).
 
 ### Fixed
 
+- **Venty and Veazy: the current temperature no longer reads 3276.8 °C.** They
+  don't report one, so the Temperature sensor is gone from both, and waiting
+  for the temperature goes by their own ready signal (#115).
+- Venty: **Find device** is only offered from firmware V01.12, which added it,
+  and a serial number read in bootloader mode is ignored (#138).
 - The card's heat-up bar animates instead of jumping, and a click is no longer
   lost when the card updates while the button is pressed (#130).
 - **After a restart with the vaporizer out of range, the integration loads**
@@ -54,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device dipped a little and recovered (#116).
 - Crafty: **Error** also shows problems reported in the system and battery
   status, on firmware V02.51 or newer (#51).
+
+### Deprecated
+
+- **Auto-off countdown** on the portables, in favor of **Switches off at**. It
+  is disabled on new installs and stays as it is on existing ones (#133).
 
 ### Changed
 

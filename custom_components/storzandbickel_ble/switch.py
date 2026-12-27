@@ -19,6 +19,7 @@ from .entity import (
     StorzBickelEntityDescription,
     controllable,
     descriptions_for,
+    permanent_bluetooth,
 )
 from .families import ALL_FAMILIES, PORTABLE, QVAP, Family
 from .qvap import QvapDevice
@@ -165,7 +166,8 @@ SWITCHES: tuple[StorzBickelSwitchEntityDescription, ...] = (
         key="permanent_bluetooth",
         translation_key="permanent_bluetooth",
         entity_category=EntityCategory.CONFIG,
-        families=frozenset({Family.VEAZY}),
+        families=QVAP,
+        available_fn=permanent_bluetooth,
         is_on_fn=lambda state: state.permanent_bluetooth,
         set_fn=lambda coordinator, on: coordinator.async_command(
             coordinator.device_as(QvapDevice).async_set_permanent_bluetooth(on)

@@ -323,6 +323,9 @@
       "battery": {
         "name": "Battery"
       },
+      "auto_off_at": {
+        "name": "Switches off at"
+      },
       "auto_off_countdown": {
         "name": "Auto-off countdown"
       },

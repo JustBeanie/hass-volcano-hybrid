@@ -18,6 +18,7 @@ from .const import DOMAIN, MANUFACTURER
 from .coordinator import StorzBickelCoordinator
 from .crafty import CraftyState
 from .families import FAMILY_NAMES, VOLCANO_ONLY, Family
+from .qvap import QvapState
 from .volcano import VolcanoState
 
 
@@ -40,8 +41,18 @@ def controllable(state: DeviceState) -> bool:
 
 
 def findable(state: DeviceState) -> bool:
-    """Return whether the device can be told to signal; of Craftys, only a +."""
+    """Return whether the device can be told to signal where it is.
+
+    Of the Craftys only a Crafty+, and a Venty only on newer firmware.
+    """
+    if isinstance(state, QvapState):
+        return state.findable
     return not isinstance(state, CraftyState) or state.is_plus
+
+
+def permanent_bluetooth(state: DeviceState) -> bool:
+    """Return whether the device has a Permanent Bluetooth setting."""
+    return isinstance(state, QvapState) and state.has_permanent_bluetooth
 
 
 @dataclass(frozen=True, kw_only=True)

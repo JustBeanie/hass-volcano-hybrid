@@ -43,13 +43,13 @@ comes from advertisements, stay available.
 
 ## Deprecated sensors
 
-These seven duplicate something else and are **deprecated, removed in the 2027
+These eight duplicate something else and are **deprecated, removed in the 2027
 readiness release**. If an automation or script still uses one, a repair under
 **Settings → System → Repairs** names its replacement and what uses it. It
 clears by itself once nothing does, or when the sensor is disabled or deleted.
 A sensor nothing uses raises no repair, but Home Assistant can't see
 dashboards, so check those yourself, then disable the sensor. A new install
-creates all seven disabled.
+creates all eight disabled.
 
 | Sensor | Use instead |
 | --- | --- |
@@ -60,6 +60,7 @@ creates all seven disabled.
 | `sensor.<name>_serial_number` (every device) | **Serial number** on the device page |
 | `sensor.<name>_firmware_version` (every device) | **Firmware** on the device page, or the firmware update entity's installed version |
 | `sensor.<name>_ble_firmware_version` | **Hardware** on the device page |
+| `sensor.<name>_auto_off_countdown` (portables) | `sensor.<name>_switches_off_at`, a time instead of the seconds left |
 
 The climate entity's action is **Heating** until the device reports the target
 reached and **Idle** while it holds, from the same device signal as Ready.
@@ -75,6 +76,8 @@ Under the device in the automation editor:
 | Lost its Bluetooth connection | A link that was up stops answering | `kind`, the failure shape |
 | Bluetooth connection restored | It comes back | `outage_seconds` |
 
-Each fires once per change, never for the state found at startup. *Reached* follows
-the device's own rule: lowering the target never clears it, so it fires again only
-after the target is raised by 3 °C or more or the heater is switched off and on.
+Each fires once per change, never for the state found at startup. *Reached* fires
+once per heat-up: the device dipping a little and recovering doesn't fire it
+again. A Volcano follows its own rule on top of that: lowering the target never
+clears it, so it fires again only after the target is raised by 3 °C or more or
+the heater is switched off and on.

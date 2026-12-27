@@ -47,7 +47,7 @@ class FakeQvapClient(FakeBleakClient):
         status[9:11] = (95).to_bytes(2, "little")
         self.status = status
         flags = 0x00 if bootloader else 0x01
-        self.firmware = bytes([CMD_FIRMWARE, flags]) + b"V01.09" + bytes(11)
+        self.firmware = bytes([CMD_FIRMWARE, flags]) + b"V01.12" + bytes(11)
         self.serial = (
             bytes([CMD_SERIAL]) + bytes(8) + b"123456" + b"VY" + bytes([0, color])
         )
@@ -130,7 +130,7 @@ async def test_a_poll_decodes_the_status_and_identity(
     assert state.heater_mode == "off"
     assert state.heater_on is False
     assert state.charging is False
-    assert state.firmware_version == "V01.09"
+    assert state.firmware_version == "V01.12"
     assert state.bootloader is False
     assert state.serial_number == "VY123456"
     assert state.brightness == 5
@@ -328,7 +328,7 @@ async def test_a_device_in_its_bootloader_is_not_controlled(
     mock_establish_connection: AsyncMock, fake_client: FakeQvapClient
 ) -> None:
     """Heating commands mean nothing there; refuse instead of sending them."""
-    fake_client.firmware = bytes([CMD_FIRMWARE, 0x00]) + b"V01.09" + bytes(11)
+    fake_client.firmware = bytes([CMD_FIRMWARE, 0x00]) + b"V01.12" + bytes(11)
     device = _venty()
     await device.async_update()
     fake_client.writes.clear()
@@ -368,3 +368,43 @@ def test_empty_state_flags() -> None:
     assert state.target_reached is None
     assert state.boost_visualization is None
     assert state.permanent_bluetooth is None
+
+
+@pytest.mark.parametrize("heating", [0, 1])
+def test_a_captured_venty_frame_has_no_temperature(heating: int) -> None:
+    """Firmware V01.11 sends 0x8000 for it, idle and heating, in 16 bytes."""
+    device = _venty()
+    frame = bytearray(16)
+    frame[0], frame[11] = CMD_STATUS, heating
+    frame[2:4] = b"\x00\x80"
+    frame[4:6] = (1850).to_bytes(2, "little")
+    device._apply_status(bytes(frame))
+
+    assert device.state.current_temperature is None
+    assert device.state.target_temperature == 185.0
+    assert device.state.settings2 is None
+    assert device.state.permanent_bluetooth is None
+
+    # The target gets the same treatment, but keeps the one it had.
+    frame[4:6] = b"\x00\x80"
+    device._apply_status(bytes(frame))
+    assert device.state.target_temperature == 185.0
+
+
+@pytest.mark.parametrize("mode", [(1, 0), (0, 1)])
+async def test_a_serial_from_the_bootloader_layout_is_ignored(
+    mock_establish_connection: AsyncMock,
+    fake_client: FakeQvapClient,
+    mode: tuple[int, int],
+) -> None:
+    """Its bytes mean something else, so nothing is better than garbage."""
+    serial = bytearray(fake_client.serial)
+    serial[1:3] = bytes(mode)
+    fake_client.serial = bytes(serial)
+    device = VeazyDevice(ADDRESS)
+    device.set_ble_device(make_ble_device())
+
+    state = await device.async_update()
+
+    assert state.serial_number is None
+    assert state.color is None

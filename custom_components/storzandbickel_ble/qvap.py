@@ -22,13 +22,14 @@ from .ble_device import (
     DEVICE_INFO_INTERVAL,
     ConnectionFailure,
     DeviceConnectionError,
-    DeviceState,
+    PortableState,
     StorzBickelDevice,
     _bit,
     _clamp_boost,
     _decode_string,
 )
-from .const import PORTABLE_MAX_TEMP
+from .const import MIN_TEMP, PORTABLE_MAX_TEMP
+from .firmware import parse_firmware_version
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +45,48 @@ CMD_FIND = 0x0D
 
 FRAME_LENGTH = 20
 DISPLAY_FRAME_LENGTH = 7
+
+# Byte 1 of every request: which fields the device should take, or a flag.
+REQUEST_MASK = 1
+
+# Where each value sits in a frame. Temperatures are tenths of a degree, and
+# every number is little-endian.
+#
+# Status (0x01), the same layout both ways. Firmware V01.11 answers with 16
+# bytes, which leaves out the second settings byte and its mask.
+STATUS_CURRENT_TEMP = slice(2, 4)
+STATUS_TARGET_TEMP = slice(4, 6)
+STATUS_BOOST = 6
+STATUS_SUPERBOOST = 7
+STATUS_BATTERY = 8
+STATUS_COUNTDOWN = slice(9, 11)
+STATUS_HEATER = 11
+STATUS_CHARGER = 13
+STATUS_SETTINGS = 14
+STATUS_SETTINGS_MASK = 15
+STATUS_SETTINGS2 = 16
+STATUS_SETTINGS2_MASK = 17
+# Firmware (0x02).
+FIRMWARE_FLAGS = 1
+FIRMWARE_VERSION = slice(2, 8)
+FIRMWARE_FLAG_APPLICATION = 0x01  # clear while the device is in its bootloader
+# Usage (0x04), in minutes.
+USAGE_HEATING = slice(1, 4)
+USAGE_CHARGING = slice(4, 7)
+# Serial number and color (0x05). Either mode byte being set means a special
+# bootloader mode, in which the rest is laid out some other way.
+SERIAL_MODE = slice(1, 3)
+SERIAL_NUMBER = slice(9, 15)
+SERIAL_PREFIX = slice(15, 17)
+SERIAL_COLOR = 18
+# Display (0x06), the same layout both ways.
+DISPLAY_LEVEL = 2
+DISPLAY_VIBRATES = 5
+DISPLAY_NO_BOOST_TIMEOUT = 6
+
+# A Venty has Permanent Bluetooth and Find from this firmware on. A Veazy
+# always has them.
+VENTY_EXTRAS_FIRMWARE = (1, 12)
 
 # Status write mask: which fields of the frame the device should take.
 WRITE_TARGET = 0x02
@@ -75,13 +118,10 @@ REPLY_TIMEOUT = 3.0
 
 
 @dataclass
-class QvapState(DeviceState):
+class QvapState(PortableState):
     """Snapshot of a Venty or Veazy's state."""
 
-    boost_offset: int | None = None
     superboost_offset: int | None = None
-    battery: int | None = None
-    auto_off_countdown: int | None = None
     heater_mode: str | None = None
     charging: bool | None = None
     settings: int | None = None
@@ -132,6 +172,28 @@ class QvapState(DeviceState):
         """Return whether Bluetooth stays on while the device sleeps."""
         return _bit(self.settings2, SETTING2_PERMANENT_BLUETOOTH)
 
+    @property
+    def findable(self) -> bool:
+        """Return whether the device can signal where it is."""
+        if self.veazy:
+            return True
+        version = parse_firmware_version(self.firmware_version)
+        return version is not None and version >= VENTY_EXTRAS_FIRMWARE
+
+    @property
+    def has_permanent_bluetooth(self) -> bool:
+        """Return whether the device has the Permanent Bluetooth setting.
+
+        A Venty has to have shown it as well: a status frame too short for
+        the setting would leave a write with nothing to confirm it.
+        """
+        return self.veazy or (self.findable and self.settings2 is not None)
+
+
+def _number(data: bytes, where: slice) -> int:
+    """Decode the little-endian number at ``where`` in a frame."""
+    return int.from_bytes(data[where], "little")
+
 
 def _frame(command: int, length: int = FRAME_LENGTH) -> bytearray:
     """Return an empty request frame for ``command``."""
@@ -149,6 +211,8 @@ class QvapDevice(StorzBickelDevice):
     idle_interval: ClassVar[timedelta] = timedelta(seconds=30)
     sleeps: ClassVar[bool] = True
     max_temp: ClassVar[int] = PORTABLE_MAX_TEMP
+    # Every frame seen has 0x8000 where the current temperature would be.
+    reports_temperature: ClassVar[bool] = False
     veazy: ClassVar[bool] = False
 
     def __init__(self, address: str) -> None:
@@ -200,54 +264,65 @@ class QvapDevice(StorzBickelDevice):
 
     def _apply_status(self, data: bytes) -> bool:
         """Apply a status frame; return whether anything changed."""
-        if len(data) < 15:
+        if len(data) <= STATUS_SETTINGS:
             return False
         state = self._state
         before = (state.heater_on, state.settings, state.heater_mode)
-        state.current_temperature = int.from_bytes(data[2:4], "little") / 10
-        state.target_temperature = int.from_bytes(data[4:6], "little") / 10
-        state.boost_offset = data[6]
-        state.superboost_offset = data[7]
-        state.battery = data[8]
-        state.auto_off_countdown = int.from_bytes(data[9:11], "little")
-        mode = data[11]
+        current = _number(data, STATUS_CURRENT_TEMP) / 10
+        state.current_temperature = current if current <= PORTABLE_MAX_TEMP else None
+        target = _number(data, STATUS_TARGET_TEMP) / 10
+        if MIN_TEMP <= target <= PORTABLE_MAX_TEMP:
+            state.target_temperature = target
+        state.boost_offset = data[STATUS_BOOST]
+        state.superboost_offset = data[STATUS_SUPERBOOST]
+        state.battery = data[STATUS_BATTERY]
+        mode = data[STATUS_HEATER]
         state.heater_mode = HEATER_MODES[mode] if mode < len(HEATER_MODES) else None
         state.heater_on = mode != 0
-        state.charging = data[13] > 0
-        state.settings = data[14]
-        if len(data) >= 17:
-            state.settings2 = data[16]
+        state.auto_off_countdown = _number(data, STATUS_COUNTDOWN)
+        state.note_auto_off()
+        state.charging = data[STATUS_CHARGER] > 0
+        state.settings = data[STATUS_SETTINGS]
+        state.settings2 = (
+            data[STATUS_SETTINGS2] if len(data) > STATUS_SETTINGS2 else None
+        )
         state.raw["status"] = data.hex()
         return before != (state.heater_on, state.settings, state.heater_mode)
 
     def _apply_firmware(self, data: bytes) -> None:
         """Apply a firmware-info reply."""
         state = self._state
-        if len(data) >= 8:
-            state.bootloader = not data[1] & 0x01
-            state.firmware_version = _decode_string(data[2:8]) or state.firmware_version
+        if len(data) >= FIRMWARE_VERSION.stop:
+            state.bootloader = not data[FIRMWARE_FLAGS] & FIRMWARE_FLAG_APPLICATION
+            state.firmware_version = (
+                _decode_string(data[FIRMWARE_VERSION]) or state.firmware_version
+            )
         state.raw["firmware"] = data.hex()
 
     def _apply_serial(self, data: bytes) -> None:
         """Apply a serial-and-color reply."""
+        if any(data[SERIAL_MODE]):
+            return
         state = self._state
-        if len(data) >= 17:
-            state.serial_number = _decode_string(data[15:17] + data[9:15])
-        if self.veazy and len(data) >= 19:
-            state.color = VEAZY_COLORS.get(data[18], "black")
+        if len(data) >= SERIAL_PREFIX.stop:
+            state.serial_number = _decode_string(
+                data[SERIAL_PREFIX] + data[SERIAL_NUMBER]
+            )
+        if self.veazy and len(data) > SERIAL_COLOR:
+            state.color = VEAZY_COLORS.get(data[SERIAL_COLOR], "black")
 
     def _apply_display(self, data: bytes) -> None:
         """Apply a brightness / vibration / boost-timeout reply."""
         if len(data) >= DISPLAY_FRAME_LENGTH:
-            self._state.brightness = data[2]
-            self._state.vibration = bool(data[5])
-            self._state.boost_timeout_disabled = bool(data[6])
+            self._state.brightness = data[DISPLAY_LEVEL]
+            self._state.vibration = bool(data[DISPLAY_VIBRATES])
+            self._state.boost_timeout_disabled = bool(data[DISPLAY_NO_BOOST_TIMEOUT])
 
     def _apply_usage(self, data: bytes) -> None:
         """Apply a usage-counter reply."""
-        if len(data) >= 7:
-            self._state.heater_minutes = int.from_bytes(data[1:4], "little")
-            self._state.charge_minutes = int.from_bytes(data[4:7], "little")
+        if len(data) >= USAGE_CHARGING.stop:
+            self._state.heater_minutes = _number(data, USAGE_HEATING)
+            self._state.charge_minutes = _number(data, USAGE_CHARGING)
 
     # -- polling -----------------------------------------------------------
 
@@ -286,32 +361,34 @@ class QvapDevice(StorzBickelDevice):
     async def async_turn_heater_on(self) -> None:
         """Turn the heater on."""
         frame = _frame(CMD_STATUS)
-        frame[1], frame[11] = WRITE_HEATER, 1
+        frame[REQUEST_MASK], frame[STATUS_HEATER] = WRITE_HEATER, 1
         await self._async_status_write(frame)
 
     async def async_turn_heater_off(self) -> None:
         """Turn the heater off."""
         frame = _frame(CMD_STATUS)
-        frame[1], frame[11] = WRITE_HEATER, 0
+        frame[REQUEST_MASK], frame[STATUS_HEATER] = WRITE_HEATER, 0
         await self._async_status_write(frame)
 
     async def async_set_target_temperature(self, celsius: float) -> None:
         """Set the target temperature."""
         frame = _frame(CMD_STATUS)
-        frame[1] = WRITE_TARGET
-        frame[4:6] = struct.pack("<H", self._clamp_target(celsius) * 10)
+        frame[REQUEST_MASK] = WRITE_TARGET
+        frame[STATUS_TARGET_TEMP] = struct.pack("<H", self._clamp_target(celsius) * 10)
         await self._async_status_write(frame)
 
     async def async_set_boost(self, offset: float) -> None:
         """Set the boost offset."""
         frame = _frame(CMD_STATUS)
-        frame[1], frame[6] = WRITE_BOOST, _clamp_boost(offset)
+        frame[REQUEST_MASK] = WRITE_BOOST
+        frame[STATUS_BOOST] = _clamp_boost(offset)
         await self._async_status_write(frame)
 
     async def async_set_superboost(self, offset: float) -> None:
         """Set the superboost offset."""
         frame = _frame(CMD_STATUS)
-        frame[1], frame[7] = WRITE_SUPERBOOST, _clamp_boost(offset)
+        frame[REQUEST_MASK] = WRITE_SUPERBOOST
+        frame[STATUS_SUPERBOOST] = _clamp_boost(offset)
         await self._async_status_write(frame)
 
     async def _async_setting(
@@ -319,8 +396,12 @@ class QvapDevice(StorzBickelDevice):
     ) -> None:
         """Set or clear one settings bit; the device takes only that bit."""
         frame = _frame(CMD_STATUS)
-        frame[1] = WRITE_SETTINGS
-        value, which = (16, 17) if second else (14, 15)
+        frame[REQUEST_MASK] = WRITE_SETTINGS
+        value, which = (
+            (STATUS_SETTINGS2, STATUS_SETTINGS2_MASK)
+            if second
+            else (STATUS_SETTINGS, STATUS_SETTINGS_MASK)
+        )
         frame[value], frame[which] = (mask if on else 0), mask
         await self._async_status_write(frame)
 
@@ -341,32 +422,41 @@ class QvapDevice(StorzBickelDevice):
         await self._async_setting(SETTING_BOOST_VISUALIZATION, enabled != self.veazy)
 
     async def async_set_permanent_bluetooth(self, enabled: bool) -> None:
-        """Keep Bluetooth on while asleep (Veazy only)."""
+        """Keep Bluetooth on while asleep."""
+        if not self._state.has_permanent_bluetooth:
+            raise DeviceConnectionError(
+                "This device's firmware has no Permanent Bluetooth setting",
+                ConnectionFailure.WRITE_FAILED,
+            )
         await self._async_setting(SETTING2_PERMANENT_BLUETOOTH, enabled, second=True)
 
     async def _async_display(self, mask: int, index: int, value: int) -> None:
         """Write one field of the brightness / vibration / timeout frame."""
         frame = _frame(CMD_DISPLAY, DISPLAY_FRAME_LENGTH)
-        frame[1], frame[index] = mask, value
+        frame[REQUEST_MASK], frame[index] = mask, value
         async with self._link():
             self._apply_display(await self._command(frame))
 
     async def async_set_brightness(self, level: int) -> None:
         """Set the display brightness, 1-9."""
-        await self._async_display(DISPLAY_BRIGHTNESS, 2, max(1, min(9, int(level))))
+        await self._async_display(
+            DISPLAY_BRIGHTNESS, DISPLAY_LEVEL, max(1, min(9, int(level)))
+        )
 
     async def async_set_vibration(self, enabled: bool) -> None:
         """Turn vibration on or off."""
-        await self._async_display(DISPLAY_VIBRATION, 5, int(enabled))
+        await self._async_display(DISPLAY_VIBRATION, DISPLAY_VIBRATES, int(enabled))
 
     async def async_set_boost_timeout_disabled(self, disabled: bool) -> None:
         """Let boost run until switched off, or time out as usual."""
-        await self._async_display(DISPLAY_BOOST_TIMEOUT, 6, int(disabled))
+        await self._async_display(
+            DISPLAY_BOOST_TIMEOUT, DISPLAY_NO_BOOST_TIMEOUT, int(disabled)
+        )
 
     async def async_find(self) -> None:
         """Make the device signal so it can be found."""
         frame = _frame(CMD_FIND)
-        frame[1] = 0x01
+        frame[REQUEST_MASK] = 0x01
         async with self._link():
             await self._command(frame)
 

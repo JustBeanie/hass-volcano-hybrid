@@ -1,4 +1,4 @@
-"""Tests for the repairs on the seven sensors deprecated in 4.4.0.
+"""Tests for the repairs on the deprecated sensors.
 
 A repair is raised only while an automation or script uses the sensor (#86).
 """
@@ -86,7 +86,8 @@ async def _use_in_automation(hass: HomeAssistant, entity_id: str) -> None:
 
 def test_every_deprecated_sensor_is_listed() -> None:
     """The table and the issue's list agree."""
-    assert set(DEPRECATED_SENSORS) == set(ENTITY_IDS)
+    # The countdown is a portable's.
+    assert set(DEPRECATED_SENSORS) == {*ENTITY_IDS, "auto_off_countdown"}
 
 
 async def test_a_new_install_raises_nothing(

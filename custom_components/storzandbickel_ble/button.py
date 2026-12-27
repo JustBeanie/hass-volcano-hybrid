@@ -61,8 +61,7 @@ BUTTONS: tuple[StorzBickelButtonEntityDescription, ...] = (
         press_fn=lambda coordinator: coordinator.async_delayed_reconnect(),
     ),
     StorzBickelButtonEntityDescription(
-        # Makes the device buzz or flash so it can be found. Only the Crafty+
-        # has it among the Craftys.
+        # Makes the device buzz or flash so it can be found.
         key="find",
         translation_key="find",
         device_class=ButtonDeviceClass.IDENTIFY,

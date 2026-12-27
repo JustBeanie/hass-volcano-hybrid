@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -16,18 +17,22 @@ from homeassistant.const import (
     PERCENTAGE,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
+    Platform,
     UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfTemperature,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
 from .ble_device import (
     ConnectionFailure,
 )
+from .const import DOMAIN
 from .coordinator import (
     HEALTH_AUTO_CONNECT_OFF,
     HEALTH_CONNECTED,
@@ -59,7 +64,7 @@ class StorzBickelSensorEntityDescription(
 ):
     """Describes a sensor."""
 
-    value_fn: Callable[[Any], StateType]
+    value_fn: Callable[[Any], StateType | datetime]
     # Always available, link or no link, and unknown until it has been read.
     # Only for a value that cannot change while Home Assistant is not
     # connected -- a fixed hardware fact, or one that does not come over the
@@ -131,15 +136,15 @@ def _raw_sensor(key: str) -> StorzBickelSensorEntityDescription:
     )
 
 
-# connection_status, heater_status, fan_status, auto_off_time, serial_number,
-# ble_firmware and firmware_version are deprecated (see deprecation.py) and are
-# removed in the Home Assistant 2027 readiness release. All seven are disabled
-# by default so a new install never starts out with a repair.
+# The sensors listed in deprecation.py are removed in the Home Assistant 2027
+# readiness release. All of them are disabled by default so a new install never
+# starts out with a repair.
 SENSORS: tuple[StorzBickelSensorEntityDescription, ...] = (
     StorzBickelSensorEntityDescription(
         key="temperature",
         translation_key="temperature",
-        families=ALL_FAMILIES,
+        # A Venty or Veazy never says how hot it is.
+        families=ALL_FAMILIES - QVAP,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
@@ -284,8 +289,18 @@ SENSORS: tuple[StorzBickelSensorEntityDescription, ...] = (
         value_fn=lambda state: state.battery,
     ),
     StorzBickelSensorEntityDescription(
+        # A time rather than a countdown, so it only changes when the timer
+        # starts, restarts or stops, not on every reading.
+        key="auto_off_at",
+        translation_key="auto_off_at",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        families=PORTABLE,
+        value_fn=lambda state: state.auto_off_at,
+    ),
+    StorzBickelSensorEntityDescription(
         key="auto_off_countdown",
         translation_key="auto_off_countdown",
+        entity_registry_enabled_default=False,
         device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         families=PORTABLE,
@@ -387,6 +402,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up the sensors."""
     coordinator = entry.runtime_data
+    if not coordinator.device.reports_temperature:
+        # Every device had this sensor up to 4.4.3, showing 3276.8 °C here.
+        registry = er.async_get(hass)
+        if entity_id := registry.async_get_entity_id(
+            Platform.SENSOR, DOMAIN, f"{format_mac(coordinator.address)}_temperature"
+        ):
+            registry.async_remove(entity_id)
     async_add_entities(
         [
             StorzBickelLinkHealthSensor(coordinator),
@@ -459,7 +481,7 @@ class StorzBickelSensor(StorzBickelDescribedEntity, SensorEntity):
         return self.entity_description.known_without_link or super().available
 
     @property
-    def native_value(self) -> StateType:
+    def native_value(self) -> StateType | datetime:
         """Return the sensor value."""
         return self.entity_description.value_fn(self.data)
 

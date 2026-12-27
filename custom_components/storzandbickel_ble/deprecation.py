@@ -1,8 +1,9 @@
-"""Repairs for the sensors deprecated in 4.4.0.
+"""Repairs for deprecated sensors.
 
-Seven sensors duplicate something else: four kept only so v1 entity IDs
-survived 2.0, and three identity sensors whose values the device page already
-shows. They are removed in the Home Assistant 2027 readiness release. Until
+Eight sensors duplicate something else: four kept only so v1 entity IDs
+survived 2.0, three identity sensors whose values the device page already
+shows, and a countdown in seconds that wrote a new state on every reading.
+They are removed in the Home Assistant 2027 readiness release. Until
 then a repair is raised only where there is something to do: an enabled sensor
 that an automation or script still uses. It names the replacement and what
 uses it, and clears once nothing does or the sensor is disabled or deleted --
@@ -50,6 +51,7 @@ DEPRECATED_SENSORS: dict[str, str] = {
         "Firmware on the device page, or the Firmware update entity's installed version"
     ),
     "ble_firmware": "Hardware on the device page",
+    "auto_off_countdown": "the Switches off at sensor",
 }
 
 # What can use a sensor, as far as Home Assistant can tell. Dashboards cannot

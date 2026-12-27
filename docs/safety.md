@@ -9,7 +9,7 @@ device itself, so it still works when Home Assistant, Bluetooth or an
 automation does not. Set the Volcano's **Auto-off time** to the shortest delay
 that suits how you use it (20 to 180 minutes here). Don't raise it to cover a
 long session; switch the heater on again instead. A portable uses its own
-auto-off, and its **Auto-off countdown** shows how long is left.
+auto-off, and its **Switches off at** sensor shows when.
 
 What it does to fail safe, and what it does not:
 

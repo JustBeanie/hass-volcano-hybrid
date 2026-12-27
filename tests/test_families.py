@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER, ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, CONF_ADDRESS
 from homeassistant.core import HomeAssistant
@@ -14,6 +16,7 @@ from homeassistant.helpers import (
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -25,6 +28,7 @@ from custom_components.storzandbickel_ble.ble_device import (
 )
 from custom_components.storzandbickel_ble.const import CONF_MODEL, DOMAIN
 from custom_components.storzandbickel_ble.crafty import (
+    CHAR_AUTO_OFF_COUNTDOWN,
     CHAR_BATTERY_VOLTAGE,
     CHAR_BOOST,
     CHAR_FIRMWARE,
@@ -38,7 +42,9 @@ from custom_components.storzandbickel_ble.families import (
     detect_family,
 )
 from custom_components.storzandbickel_ble.qvap import (
+    CMD_FIRMWARE,
     QVAP_SERVICE,
+    SETTING_TARGET_REACHED,
     VeazyDevice,
     VentyDevice,
 )
@@ -160,6 +166,7 @@ async def test_a_crafty_gets_its_entities(
     for expected in (
         "climate.climate",
         "sensor.battery",
+        "sensor.auto_off_at",
         "sensor.auto_off_countdown",
         "sensor.hours_operation",
         "binary_sensor.boost",
@@ -377,7 +384,8 @@ async def test_a_venty_gets_its_entities(
         "switch.boost_timeout_disabled",
     ):
         assert expected in ids, expected
-    assert "switch.permanent_bluetooth" not in ids  # Veazy only
+    assert "switch.permanent_bluetooth" in ids
+    assert "sensor.temperature" not in ids  # never reported
     assert "sensor.colour" not in ids  # Veazy only
 
     assert hass.states.get("sensor.my_venty_heater_mode").state == "off"
@@ -416,7 +424,7 @@ async def test_a_venty_gets_its_entities(
 async def test_a_veazy_adds_its_extras(
     hass: HomeAssistant, mock_bluetooth: AsyncMock, fake_client: FakeQvapClient
 ) -> None:
-    """Permanent Bluetooth and color are Veazy entities."""
+    """Color is a Veazy entity, and Permanent Bluetooth needs no firmware."""
     entry = _entry(Family.VEAZY)
     await _setup(hass, entry)
 
@@ -424,6 +432,112 @@ async def test_a_veazy_adds_its_extras(
     assert "switch.permanent_bluetooth" in ids
     assert "sensor.colour" in ids
     assert hass.states.get("sensor.my_veazy_color").state == "pink"
+
+
+@pytest.mark.parametrize("fake_client", ["venty"], indirect=True)
+@pytest.mark.parametrize(
+    ("firmware", "length", "find", "permanent"),
+    [
+        (b"V01.12", 20, "unknown", "off"),
+        (b"V01.12", 16, "unknown", "unavailable"),
+        (b"V01.11", 20, "unavailable", "unavailable"),
+        (b"      ", 20, "unavailable", "unavailable"),
+    ],
+)
+async def test_a_venty_needs_new_firmware_for_its_extras(
+    hass: HomeAssistant,
+    mock_bluetooth: AsyncMock,
+    fake_client: FakeQvapClient,
+    firmware: bytes,
+    length: int,
+    find: str,
+    permanent: str,
+) -> None:
+    """Find and Permanent Bluetooth, from V01.12 and a full status frame."""
+    fake_client.firmware = bytes([CMD_FIRMWARE, 1]) + firmware + bytes(11)
+    fake_client.status = fake_client.status[:length]
+    entry = _entry(Family.VENTY)
+    await _setup(hass, entry)
+
+    assert hass.states.get("button.my_venty_find_device").state == find
+    switch = "switch.my_venty_permanent_bluetooth"
+    assert hass.states.get(switch).state == permanent
+    if permanent == "unavailable":
+        fake_client.writes.clear()
+        with pytest.raises(DeviceConnectionError):
+            await entry.runtime_data.device.async_set_permanent_bluetooth(True)
+        assert fake_client.writes == []
+
+
+@pytest.mark.parametrize("fake_client", ["venty"], indirect=True)
+async def test_an_old_temperature_sensor_is_removed(
+    hass: HomeAssistant, mock_bluetooth: AsyncMock, fake_client: FakeQvapClient
+) -> None:
+    """Up to 4.4.3 a Venty had one, showing 3276.8 °C."""
+    entry = _entry(Family.VENTY)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    old = registry.async_get_or_create(
+        "sensor", DOMAIN, f"{FORMATTED_MAC}_temperature", config_entry=entry
+    )
+
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert registry.async_get(old.entity_id) is None
+
+
+@pytest.mark.parametrize("fake_client", ["venty"], indirect=True)
+async def test_waiting_on_a_venty_goes_by_its_ready_bit(
+    hass: HomeAssistant, mock_bluetooth: AsyncMock, fake_client: FakeQvapClient
+) -> None:
+    """It never says how hot it is, only when it is there."""
+    fake_client.status[2:4] = b"\x00\x80"
+    fake_client.status[11] = 1
+    fake_client.status[14] = SETTING_TARGET_REACHED
+    entry = _entry(Family.VENTY)
+    await _setup(hass, entry)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "set_temperature",
+        {"temperature": 190, "wait_until_reached": True, "timeout": 5},
+        blocking=True,
+    )
+
+    assert hass.states.get("climate.my_venty").attributes["current_temperature"] is None
+
+
+async def test_a_countdown_is_one_state_until_it_restarts(
+    hass: HomeAssistant,
+    mock_bluetooth: AsyncMock,
+    fake_client: FakeCraftyClient,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The switch-off time holds still while the seconds run down."""
+    entity_id = "sensor.my_crafty_switches_off_at"
+    await _setup(hass, _entry(Family.CRAFTY))
+    push = fake_client.notify_callbacks[CHAR_AUTO_OFF_COUNTDOWN]
+    first = hass.states.get(entity_id).state
+    assert dt_util.parse_datetime(first) == dt_util.utcnow().replace(
+        microsecond=0
+    ) + timedelta(seconds=95)
+
+    for left in (90, 85, 81, 75):
+        freezer.tick(5)
+        push(None, bytearray(left.to_bytes(2, "little")))
+        assert hass.states.get(entity_id).state == first
+
+    push(None, bytearray((300).to_bytes(2, "little")))
+    assert hass.states.get(entity_id).state != first
+
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {ATTR_ENTITY_ID: "switch.my_crafty_heater"},
+        blocking=True,
+    )
+    assert hass.states.get(entity_id).state == "unknown"
 
 
 # -- adding one ------------------------------------------------------------------
