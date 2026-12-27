@@ -149,6 +149,13 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         # Set while a poll runs, for whoever needs its result; see
         # _async_bring_up.
         self._poll_done: asyncio.Event | None = None
+        # Polls are numbered so that a wait can tell a reading taken after
+        # the last command from an older one: the newest poll started, the
+        # newest that succeeded, and the newest started when the last command
+        # finished.
+        self._polls_started = 0
+        self._last_good_poll = 0
+        self._polls_at_command = 0
         # Set by a poll that found nothing can hear the device; see
         # _async_refresh_finished.
         self._quiet_failure: UpdateFailed | None = None
@@ -333,8 +340,13 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
     async def _async_update_data(self) -> DeviceState:
         """Fetch the current device state."""
         self._poll_done = done = asyncio.Event()
+        self._polls_started += 1
+        number = self._polls_started
         try:
-            return await self._async_poll()
+            state = await self._async_poll()
+            if self._quiet_failure is None:
+                self._last_good_poll = number
+            return state
         finally:
             self._poll_done = None
             done.set()
@@ -642,13 +654,14 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         seconds: float,
         timeout_key: str,
         abort: Callable[[DeviceState], str | None] = lambda _state: None,
+        first: Callable[[], Coroutine[Any, Any, None]] | None = None,
     ) -> None:
-        """Wait until ``settled`` holds on a reading taken after this call.
+        """Wait until ``settled`` holds, on this reading or a later one.
 
-        Checked on every poll and push from here on, starting with a refresh
-        so a value from before the wait can never satisfy it. ``abort`` names
-        the error to raise when a reading shows the wait can no longer end
-        well; ``timeout_key`` the one for running out of time.
+        Checked on every poll and push from here on. ``first`` gets a reading
+        that counts, for a caller whose current one is too old to. ``abort``
+        names the error to raise when a reading shows the wait can no longer
+        end well; ``timeout_key`` the one for running out of time.
         """
         done: asyncio.Future[None] = self.hass.loop.create_future()
         # An abort recorded just as the timeout fires is never awaited; read
@@ -670,16 +683,18 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
                 )
 
         remove = self.async_add_listener(_check)
-        # Owned by the entry and shielded from the timeout below. Canceling
-        # a poll part-way makes Home Assistant record it as a failed update,
-        # so a wait that ran out of time used to turn every entity
-        # unavailable until the next poll.
-        refresh = self.config_entry.async_create_task(
-            self.hass, self.async_refresh(), eager_start=True
-        )
         try:
             async with asyncio.timeout(seconds):
-                await asyncio.shield(refresh)
+                if first is not None:
+                    # Owned by the entry and shielded from the timeout.
+                    # Canceling a poll part-way makes Home Assistant record
+                    # it as a failed update, so a wait that ran out of time
+                    # used to turn every entity unavailable until the next.
+                    await asyncio.shield(
+                        self.config_entry.async_create_task(
+                            self.hass, first(), eager_start=True
+                        )
+                    )
                 _check()
                 await done
         except TimeoutError as err:
@@ -720,12 +735,23 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
                 return "wait_target_changed"
             return None
 
-        await self._async_wait_for(_settled, seconds, "wait_timeout", _abort)
+        # The command's own refresh is debounced, so it may not have run yet.
+        fresh = self._last_good_poll > self._polls_at_command
+        await self._async_wait_for(
+            _settled,
+            seconds,
+            "wait_timeout",
+            _abort,
+            first=None if fresh else self.async_refresh,
+        )
 
     async def async_wait_connected(self, seconds: float) -> None:
         """Wait for a live link."""
         await self._async_wait_for(
-            lambda state: state.connected, seconds, "connect_timeout"
+            lambda state: state.connected,
+            seconds,
+            "connect_timeout",
+            first=self._async_bring_up,
         )
 
     async def async_release(self) -> None:
@@ -736,10 +762,8 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         not the state, which is optimistic for a few seconds after a command.
         """
         state = self.device.state
-        if state.heater_on:
-            await self.async_turn_heater_off()
-        if state.fan_on:
-            await self.async_turn_fan_off()
+        if state.heater_on or state.fan_on:
+            await self._async_run_command(self.device.async_turn_everything_off())
         await self.async_refresh()
         if state.heat_or_air_reported_on:
             raise HomeAssistantError(
@@ -768,6 +792,11 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
 
     async def async_command(self, coro: Coroutine[Any, Any, None]) -> None:
         """Run a device command, then refresh."""
+        await self._async_run_command(coro)
+        await self.async_request_refresh()
+
+    async def _async_run_command(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run a device command and publish what it changed."""
         self._demanded_at = time.monotonic()
         try:
             await coro
@@ -781,11 +810,12 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="setting_not_confirmed"
             ) from err
+        self._polls_at_command = self._polls_started
         # Any command means someone is using the device, so drop back to the
         # fast cadence before publishing -- otherwise turning the heater on from
         # an idle state would leave the climate card a minute behind the ramp.
         self._async_set_interval(self.device.active_interval)
-        # Publish the optimistic result straight away. The refresh below is
+        # Publish the optimistic result straight away. The refresh after it is
         # debounced, so without this the UI snaps back to the previous state
         # until it runs. Listeners only, as for a push: async_set_updated_data
         # also cancels the debouncer, which made every command poll. It is
@@ -795,7 +825,6 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
             self.async_update_listeners()
         else:
             self.async_set_updated_data(self.device.state)
-        await self.async_request_refresh()
 
     async def async_turn_heater_on(self) -> None:
         """Turn the heater on."""

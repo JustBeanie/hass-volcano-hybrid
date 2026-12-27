@@ -26,6 +26,8 @@ from custom_components.storzandbickel_ble.const import (
     TRIGGER_TYPES,
 )
 from custom_components.storzandbickel_ble.volcano import (
+    CHAR_HISTORY1,
+    CHAR_REGISTER2,
     CHAR_STATUS_REGISTER,
     MASK_HEATER,
     MASK_HEATER_PUMP_FAULT,
@@ -184,6 +186,48 @@ async def test_a_new_fault_fires_with_its_code(
 
     assert [event["type"] for event in events] == ["fault_raised"]
     assert events[0]["last_fault"] == 61
+
+
+def _regulation(fake_client: FakeBleakClient, value: int) -> None:
+    """Set what status register 2 reads back."""
+    fake_client.reads[CHAR_REGISTER2] = value.to_bytes(4, "little")
+
+
+async def test_a_fault_spanning_a_failed_read_fires_once(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    events: list[dict[str, object]],
+) -> None:
+    """One missed read is not the fault clearing."""
+    coordinator = loaded_entry.runtime_data
+    _regulation(fake_client, 0x0008)
+    await coordinator.async_refresh()
+    history = fake_client.reads[CHAR_HISTORY1]
+    del fake_client.reads[CHAR_REGISTER2], fake_client.reads[CHAR_HISTORY1]
+    await coordinator.async_refresh()
+    assert coordinator.device.state.any_fault is True
+    fake_client.reads[CHAR_HISTORY1] = history
+    _regulation(fake_client, 0x0008)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert [event["type"] for event in events] == ["fault_raised"]
+
+
+async def test_a_fault_that_returns_fires_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    events: list[dict[str, object]],
+) -> None:
+    """Cleared by a good read, then set again, is two faults."""
+    for value in (0x0008, 0, 0x0008):
+        _regulation(fake_client, value)
+        await loaded_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    assert [event["type"] for event in events] == ["fault_raised"] * 2
 
 
 async def test_lost_and_restored_fire_once_per_outage(

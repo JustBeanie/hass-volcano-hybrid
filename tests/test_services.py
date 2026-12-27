@@ -57,6 +57,12 @@ async def _call(hass: HomeAssistant, service: str, **data: object) -> None:
     await hass.services.async_call(DOMAIN, service, data, blocking=True)
 
 
+async def _settle() -> None:
+    """Let a waiting action get as far as it can."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
 # -- device selection --------------------------------------------------------
 
 
@@ -176,8 +182,7 @@ async def test_waiting_finishes_when_the_device_reports_reached(
             **{ATTR_TEMPERATURE: 190, "wait_until_reached": True, "timeout": 30},
         )
     )
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await _settle()
     assert not task.done()
 
     fake_client.reads[CHAR_CURRENT_TEMP] = (1900).to_bytes(4, "little")
@@ -220,23 +225,21 @@ async def test_a_changed_target_ends_the_wait(
 ) -> None:
     """Someone else setting the target means this wait can never finish."""
     _status(fake_client, MASK_HEATER)
-    coordinator = loaded_entry.runtime_data
-    real_refresh = coordinator.async_refresh
-
-    async def _refresh_then_change() -> None:
-        await real_refresh()
-        coordinator.device.state.target_temperature = 200.0
-        coordinator.async_update_listeners()
-
-    with (
-        patch.object(coordinator, "async_refresh", _refresh_then_change),
-        pytest.raises(HomeAssistantError) as err,
-    ):
-        await _call(
+    task = asyncio.create_task(
+        _call(
             hass,
             "set_temperature",
             **{ATTR_TEMPERATURE: 190, "wait_until_reached": True},
         )
+    )
+    await _settle()
+    assert not task.done()
+
+    fake_client.reads[CHAR_TARGET_TEMP] = (2000).to_bytes(4, "little")
+    await loaded_entry.runtime_data.async_refresh()
+
+    with pytest.raises(HomeAssistantError) as err:
+        await task
     assert err.value.translation_key == "wait_target_changed"
 
 
@@ -245,20 +248,16 @@ async def test_a_dropped_link_ends_the_wait(
 ) -> None:
     """A lost connection stops the script rather than leaving it hanging."""
     _status(fake_client, MASK_HEATER)
-    failing = AsyncMock(
-        side_effect=DeviceConnectionError("gone", ConnectionFailure.NO_READS)
-    )
+    coordinator = loaded_entry.runtime_data
+    await coordinator.async_set_temperature(190)
+    task = asyncio.create_task(coordinator.async_wait_until_reached(30))
+    await _settle()
+    assert not task.done()
 
-    async def _drop(*_args: object) -> None:
-        loaded_entry.runtime_data.device.state.connected = False
-        await failing()
+    coordinator.device._handle_disconnect(fake_client)
 
-    await loaded_entry.runtime_data.async_set_temperature(190)
-    with (
-        patch(UPDATE, AsyncMock(side_effect=_drop)),
-        pytest.raises(HomeAssistantError) as err,
-    ):
-        await loaded_entry.runtime_data.async_wait_until_reached(30)
+    with pytest.raises(HomeAssistantError) as err:
+        await task
     assert err.value.translation_key == "wait_disconnected"
 
 
@@ -274,6 +273,8 @@ async def test_an_abort_that_loses_to_the_timeout_is_not_left_unread(
         # ...but the refresh is still running when the time is up.
         await asyncio.sleep(1)
 
+    # No reading since the last command, so the wait starts with one.
+    coordinator._polls_at_command = coordinator._polls_started
     with (
         patch.object(coordinator, "async_refresh", _abort_then_stall),
         pytest.raises(HomeAssistantError) as err,
@@ -292,6 +293,7 @@ async def test_a_wait_that_times_out_does_not_cancel_the_poll(
     went unavailable until the next poll.
     """
     coordinator = loaded_entry.runtime_data
+    await coordinator.device.async_disconnect()
     release = asyncio.Event()
     real_update = coordinator.device.async_update
 
@@ -311,6 +313,47 @@ async def test_a_wait_that_times_out_does_not_cancel_the_poll(
     assert hass.states.get("climate.s_b_volcano_h").state != "unavailable"
 
 
+async def test_a_wait_after_the_command_polls_once(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """The refresh the command made is the reading the wait needs."""
+    _status(fake_client, MASK_HEATER | MASK_TARGET_REACHED)
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1900).to_bytes(4, "little")
+    device = loaded_entry.runtime_data.device
+
+    with patch.object(device, "async_update", wraps=device.async_update) as update:
+        await _call(
+            hass,
+            "set_temperature",
+            **{ATTR_TEMPERATURE: 190, "wait_until_reached": True},
+        )
+
+    assert update.await_count == 1
+
+
+async def test_a_wait_never_ends_on_a_reading_from_before_the_command(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """At 190 a moment ago is not 190 now, while the refresh is held back."""
+    coordinator = loaded_entry.runtime_data
+    _status(fake_client, MASK_HEATER | MASK_TARGET_REACHED)
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1900).to_bytes(4, "little")
+    await coordinator.async_refresh()
+    # Uses up the refresh a command may make straight away.
+    await coordinator.async_set_brightness(50)
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1500).to_bytes(4, "little")
+
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(
+            hass,
+            "set_temperature",
+            **{ATTR_TEMPERATURE: 190, "wait_until_reached": True, "timeout": 1},
+        )
+
+    assert err.value.translation_key == "wait_timeout"
+    assert coordinator.device.state.current_temperature == 150
+
+
 # -- connect and disconnect -------------------------------------------------
 
 
@@ -326,6 +369,40 @@ async def test_connect_turns_auto_connect_on_and_waits(
 
     assert loaded_entry.options[CONF_AUTO_CONNECT] is True
     assert coordinator.device.connected is True
+
+
+async def test_connect_while_connected_does_not_poll(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """The link is up, which is all it was asked for."""
+    with patch(UPDATE) as update:
+        await _call(hass, "connect")
+
+    update.assert_not_called()
+
+
+async def test_connect_polls_once(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """The wait uses the refresh that turning auto-connect on started."""
+    coordinator = loaded_entry.runtime_data
+    await coordinator.async_set_auto_connect(False)
+    device = coordinator.device
+
+    real_update = device.async_update
+    calls = 0
+
+    async def _count() -> object:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        return await real_update()
+
+    with patch.object(device, "async_update", _count):
+        await _call(hass, "connect")
+
+    assert calls == 1
+    assert device.connected is True
 
 
 async def test_connect_times_out_on_an_absent_device(
@@ -371,6 +448,38 @@ async def test_disconnect_switches_off_then_releases(
     assert CHAR_FAN_OFF in written
     assert loaded_entry.options[CONF_AUTO_CONNECT] is False
     assert loaded_entry.runtime_data.device.connected is False
+
+
+async def test_disconnect_sends_both_offs_before_checking_either(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """The air stops with the heat, not a confirmation and a poll later."""
+    _status(fake_client, MASK_HEATER | MASK_FAN)
+    await loaded_entry.runtime_data.async_refresh()
+    order: list[str] = []
+    real_read, real_write = fake_client.read_gatt_char, fake_client.write_gatt_char
+
+    async def _read(uuid: str) -> bytes:
+        order.append(f"read {uuid}")
+        return await real_read(uuid)
+
+    async def _write(uuid: str, data: bytes, response: bool = True) -> None:
+        order.append(f"write {uuid}")
+        await real_write(uuid, data, response)
+
+    with (
+        patch.object(fake_client, "read_gatt_char", _read),
+        patch.object(fake_client, "write_gatt_char", _write),
+    ):
+        await _call(hass, "disconnect")
+
+    assert order[:4] == [
+        f"write {CHAR_HEAT_OFF}",
+        f"write {CHAR_FAN_OFF}",
+        f"read {CHAR_STATUS_REGISTER}",
+        f"read {CHAR_CURRENT_TEMP}",
+    ]
+    assert order.count(f"read {CHAR_CURRENT_TEMP}") == 1
 
 
 async def test_disconnect_keeps_the_link_if_off_is_not_confirmed(

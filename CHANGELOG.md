@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A [Bluetooth troubleshooting guide](docs/troubleshooting.md) that starts from
+  what **Link health** shows (#67).
+
 ### Fixed
 
+- The card's heat-up bar animates instead of jumping, and a click is no longer
+  lost when the card updates while the button is pressed (#130).
 - **After a restart with the vaporizer out of range, the integration loads**
   instead of leaving every entity unavailable until the device is seen (#121).
   Link health says *Not in range*, Auto-connect can be changed, and the device
@@ -19,7 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A link that drops in the middle of a poll no longer holds up commands while
   the poll tries to reconnect (#47).
 - One Bluetooth subscription failing no longer stops the others (#141).
-
 - Several commands in a row no longer poll the device once each. The first
   still refreshes straight away; the rest share one refresh when the 10 second
   cooldown ends (#124).
@@ -32,15 +38,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changing one did nothing.
 - A Volcano or Crafty setting that the device accepts but does not apply now
   fails with an error, instead of the action reporting success (#137).
+- A regulation fault no longer raises **Fault raised** again after one failed
+  read, and service mode and the display settings no longer go unknown for a
+  poll (#131).
 
 ### Changed
 
+- The card and the status row no longer search every entity in Home Assistant
+  on each state change (#129).
+- Turning the heater or the pump off shows straight away instead of a second
+  later, and **Disconnect** sends both offs together (#126).
+- **Connect** and **Set temperature** with a wait poll the device once instead
+  of twice, and **Connect** not at all when it is already connected (#128).
 - Less Bluetooth traffic: characteristics the device doesn't have are no
   longer asked for on every poll (#56), and a reconnect no longer adds a second
   poll to one that is already running (#46).
 - Signal strength and the fixed facts (mains voltage, color) stay available
   while the device is out of range. Signal strength is unknown when nothing
   hears the device (#121).
+
+### Development
+
+- Tests check that the minimum Home Assistant version is the same everywhere it
+  is written (#98).
+- The prerelease test runs fail when Home Assistant reports a deprecation in
+  this integration (#31).
 
 ## [4.4.3] - 2026-12-07
 

@@ -437,3 +437,16 @@ async def test_the_polled_boost_is_kept_when_the_read_fails(
         (CHAR_TARGET_TEMP, _u16(1900)),
         (CHAR_BOOST, _u16(100)),
     ]
+
+
+async def test_everything_off_is_just_the_heater(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """A portable has no pump, and nothing is sent when it is already off."""
+    device = _device()
+    await device.async_update()
+
+    await device.async_turn_everything_off()
+    await device.async_turn_everything_off()
+
+    assert [uuid for uuid, _ in fake_client.writes] == [CHAR_HEAT_OFF]

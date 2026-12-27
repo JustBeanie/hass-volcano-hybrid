@@ -326,6 +326,11 @@ class StorzBickelDevice:
         """Turn the heater off."""
         raise NotImplementedError
 
+    async def async_turn_everything_off(self) -> None:
+        """Turn off whatever is running, before letting go of the link."""
+        if self._state.heater_on:
+            await self.async_turn_heater_off()
+
     async def async_set_target_temperature(self, celsius: float) -> None:
         """Set the target temperature."""
         raise NotImplementedError
@@ -696,6 +701,10 @@ class StorzBickelDevice:
             self._last_read_error = f"{uuid}: {err}"
             _LOGGER.debug("%s: read %s failed: %s", self.address, uuid, err)
             return None
+
+    def _offers(self, uuid: str) -> bool:
+        """Return whether the current link serves a characteristic."""
+        return self._client is not None and _serves(self._client, uuid)
 
     async def _write(self, uuid: str, data: bytes) -> None:
         """Write a characteristic, rebuilding a link that has lost it once.

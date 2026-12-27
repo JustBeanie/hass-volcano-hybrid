@@ -117,6 +117,20 @@ MASK_VIBRATION_OFF = 0x0400  # inverted: clear means vibration is on
 REGISTER_SET_FLAG = 0x00010000
 WRITABLE_REGISTERS = frozenset({CHAR_REGISTER2, CHAR_REGISTER3})
 
+REGISTERS: dict[int, str] = {
+    2: CHAR_REGISTER2,
+    3: CHAR_REGISTER3,
+    4: CHAR_REGISTER4,
+    5: CHAR_REGISTER5,
+}
+
+# What switches each output off, by its status register 1 mask, and the state
+# field that shows it.
+OFF_COMMANDS: dict[int, tuple[str, str]] = {
+    MASK_HEATER: (CHAR_HEAT_OFF, "heater_on"),
+    MASK_FAN: (CHAR_FAN_OFF, "fan_on"),
+}
+
 # Fault codes logged in the error history, as decimal numbers.
 FAULT_CODES: dict[int, tuple[str, str]] = {
     45: ("regulation_reading_low", "Regulation reading pinned low"),
@@ -308,7 +322,7 @@ class VolcanoHybrid(StorzBickelDevice):
         self._fault_seen = False
         # How many heater and fan commands have been written, by status mask.
         # An off compares it after its wait to see whether it is still the
-        # newest command; see _async_confirm_off.
+        # newest command; see _async_turn_off.
         self._switch_writes = {MASK_HEATER: 0, MASK_FAN: 0}
 
     @property
@@ -325,6 +339,9 @@ class VolcanoHybrid(StorzBickelDevice):
         """
         super()._forget_link_info()
         self._device_info_read_at = None
+        # Kept through a failed read, so they must not outlive the link.
+        for number in REGISTERS:
+            self._store_register(number, None)
 
     # -- notifications -----------------------------------------------------
 
@@ -448,7 +465,7 @@ class VolcanoHybrid(StorzBickelDevice):
 
             # Read every poll, unlike registers 3-5: service mode and the
             # regulation faults live here, and both can change mid-session.
-            self._apply_register(2, await self._read(CHAR_REGISTER2))
+            await self._read_register(2)
 
             # Read on the very first poll, then only occasionally.
             if (
@@ -518,14 +535,25 @@ class VolcanoHybrid(StorzBickelDevice):
             if DEVICE_MIN_AUTO_OFF_MINUTES <= minutes_value <= MAX_AUTO_OFF_MINUTES:
                 self._state.auto_off_minutes = minutes_value
 
-        self._apply_register(3, await self._read(CHAR_REGISTER3))
+        await self._read_register(3)
         # Nothing decodes registers 4 and 5 yet; they are kept for diagnosis
         # and stay None on a device that does not report them.
-        self._apply_register(4, await self._read(CHAR_REGISTER4))
-        self._apply_register(5, await self._read(CHAR_REGISTER5))
+        await self._read_register(4)
+        await self._read_register(5)
         await self._read_history()
 
-    def _apply_register(self, number: int, raw: bytes | None) -> None:
+    async def _read_register(self, number: int) -> None:
+        """Read status register ``number`` (2-5). Assumes the lock is held.
+
+        A read that fails on a device that has the register keeps the last
+        value. Dropping it made a fault that never went away look cleared,
+        and the next good read then reported it as a new one.
+        """
+        raw = await self._read(REGISTERS[number])
+        if raw is not None or not self._offers(REGISTERS[number]):
+            self._store_register(number, raw)
+
+    def _store_register(self, number: int, raw: bytes | None) -> None:
         """Store status register ``number`` (2-5) and its raw bytes."""
         setattr(self._state, f"status{number}", _decode_register(raw))
         self._state.raw[f"status_register_{number}"] = raw.hex() if raw else None
@@ -534,63 +562,87 @@ class VolcanoHybrid(StorzBickelDevice):
         """Read both error history logs. Assumes the lock is held."""
         for number, uuid in ((1, CHAR_HISTORY1), (2, CHAR_HISTORY2)):
             raw = await self._read(uuid)
+            if raw is None and self._offers(uuid):
+                continue
             setattr(self._state, f"history{number}", _decode_string(raw))
             self._state.raw[f"error_history_{number}"] = raw.hex() if raw else None
 
     # -- commands ----------------------------------------------------------
 
-    async def _async_switch(self, uuid: str, mask: int) -> int:
-        """Write a heater or fan command and return its number.
+    async def _write_switch(self, uuid: str, mask: int) -> None:
+        """Write a heater or fan command. Assumes the lock is held.
 
         Counted only once written: an "on" that failed must not stop a lost
         "off" from being sent again.
         """
-        async with self._link():
-            await self._write(uuid, bytes([0]))
-            self._switch_writes[mask] += 1
-            return self._switch_writes[mask]
+        await self._write(uuid, bytes([0]))
+        self._switch_writes[mask] += 1
 
     async def async_turn_heater_on(self) -> None:
         """Turn the heater on."""
-        await self._async_switch(CHAR_HEAT_ON, MASK_HEATER)
+        async with self._link():
+            await self._write_switch(CHAR_HEAT_ON, MASK_HEATER)
         self._set_optimistic(heater_on=True)
 
     async def async_turn_heater_off(self) -> None:
         """Turn the heater off, re-sending once if it does not take."""
-        number = await self._async_switch(CHAR_HEAT_OFF, MASK_HEATER)
-        self._set_optimistic(heater_on=False)
-        await self._async_confirm_off(CHAR_HEAT_OFF, MASK_HEATER, number)
+        await self._async_turn_off(MASK_HEATER)
 
     async def async_turn_fan_on(self) -> None:
         """Turn the fan on."""
-        await self._async_switch(CHAR_FAN_ON, MASK_FAN)
+        async with self._link():
+            await self._write_switch(CHAR_FAN_ON, MASK_FAN)
         self._set_optimistic(fan_on=True)
 
     async def async_turn_fan_off(self) -> None:
         """Turn the fan off, re-sending once if it does not take."""
-        number = await self._async_switch(CHAR_FAN_OFF, MASK_FAN)
-        self._set_optimistic(fan_on=False)
-        await self._async_confirm_off(CHAR_FAN_OFF, MASK_FAN, number)
+        await self._async_turn_off(MASK_FAN)
 
-    async def _async_confirm_off(self, uuid: str, mask: int, number: int) -> None:
-        """Re-send an off command once if the device still reports it on.
+    async def async_turn_everything_off(self) -> None:
+        """Turn off whichever of the heater and the fan is on, together."""
+        await self._async_turn_off(
+            *(
+                mask
+                for mask, (_, output) in OFF_COMMANDS.items()
+                if getattr(self._state, output)
+            )
+        )
 
-        Read straight from the register rather than the state: the state is
+    async def _async_turn_off(self, *masks: int) -> None:
+        """Switch outputs off, re-sending once whichever did not take.
+
+        Checked against the register rather than the state: the state is
         optimistic for a few seconds after a command, which is exactly the
         window this is checking. The lock is not held across the wait, so
         other commands are not queued behind it. That also lets a newer
         command in, and then "on" is what was asked for rather than a lost
-        off, so only the newest command (``number``) is checked.
+        off, so only an output's newest command is checked.
         """
+        sent: dict[int, int] = {}
+        async with self._link():
+            for mask in masks:
+                uuid, output = OFF_COMMANDS[mask]
+                await self._write_switch(uuid, mask)
+                sent[mask] = self._switch_writes[mask]
+                self._set_optimistic(**{output: False})
+        # Before the wait, so the entities don't show it a second late.
+        self._notify_listeners()
         await asyncio.sleep(OFF_CONFIRM_DELAY)
         async with self._link():
-            if self._switch_writes[mask] != number:
+            pending = [
+                m for m, count in sent.items() if self._switch_writes[m] == count
+            ]
+            if not pending:
                 return
-            value = _decode_register(await self._read(CHAR_STATUS_REGISTER))
-            if value is None or not value & mask:
-                return
-            _LOGGER.debug("%s: still on after %s, sending again", self.address, uuid)
-            await self._write(uuid, bytes([0]))
+            raw = await self._read(CHAR_STATUS_REGISTER)
+            if self._apply_status_register(raw):
+                self._notify_listeners()
+            value = _decode_register(raw) or 0
+            for mask in pending:
+                if value & mask:
+                    uuid, _ = OFF_COMMANDS[mask]
+                    _LOGGER.debug("%s: still on, sending %s again", self.address, uuid)
+                    await self._write(uuid, bytes([0]))
 
     async def async_set_target_temperature(self, celsius: float) -> None:
         """Set the target temperature in degrees Celsius."""
@@ -633,7 +685,7 @@ class VolcanoHybrid(StorzBickelDevice):
 
     def _apply_setting(self, uuid: str, raw: bytes) -> None:
         """Store register 2 or 3 after a settings write."""
-        self._apply_register(2 if uuid == CHAR_REGISTER2 else 3, raw)
+        self._store_register(2 if uuid == CHAR_REGISTER2 else 3, raw)
 
     async def async_set_display_while_cooling(self, enabled: bool) -> None:
         """Keep the display on while cooling. The bit is inverted."""

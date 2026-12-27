@@ -1066,3 +1066,24 @@ async def test_brightness_is_read_on_the_slow_cycle(
     device._device_info_read_at = None
     await device.async_update()
     assert device.state.brightness == 30
+
+
+async def test_registers_do_not_outlive_the_link(
+    mock_establish_connection: object, fake_client: FakeBleakClient
+) -> None:
+    """Kept through a failed read, forgotten when the link ends."""
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    fake_client.reads[CHAR_REGISTER2] = MASK_FAHRENHEIT.to_bytes(4, "little")
+    # The history logs fail too, and keep what they had: nothing yet.
+    del fake_client.reads[CHAR_HISTORY1]
+    await device.async_update()
+    assert device.state.history1 is None
+
+    del fake_client.reads[CHAR_REGISTER2]
+    await device.async_update()
+    assert device.state.display_fahrenheit is True
+
+    await device.async_disconnect()
+    assert device.state.display_fahrenheit is None
+    assert device.state.raw["status_register_2"] is None

@@ -168,6 +168,57 @@ async def test_the_other_output_does_not_stop_a_resend(
     ]
 
 
+async def test_an_off_is_published_before_it_is_checked(
+    fake_client: FakeBleakClient,
+    mock_establish_connection: AsyncMock,
+    confirm_wait: tuple[asyncio.Event, asyncio.Event],
+) -> None:
+    """Listeners hear "off" straight away, and the check updates the register."""
+    waiting, release = confirm_wait
+    fake_client.reads[CHAR_STATUS_REGISTER] = MASK_HEATER.to_bytes(2, "little")
+    device = _device()
+    await device.async_update()
+    heard: list[tuple[bool, int | None]] = []
+    device.register_callback(
+        lambda state: heard.append((state.heater_on, device.state.status1))
+    )
+
+    task = asyncio.create_task(device.async_turn_heater_off())
+    await waiting.wait()
+    assert heard == [(False, MASK_HEATER)]
+    release.set()
+    await task
+
+    assert heard[-1] == (False, 0)
+
+
+async def test_everything_off_resends_only_what_is_still_on(
+    fake_client: FakeBleakClient, mock_establish_connection: AsyncMock
+) -> None:
+    """One status read checks both."""
+    both = MASK_HEATER | MASK_FAN
+    fake_client.reads[CHAR_STATUS_REGISTER] = both.to_bytes(2, "little")
+    device = _device()
+    await device.async_update()
+    real_write = fake_client.write_gatt_char
+
+    async def _lose_fan_off(uuid: str, data: bytes, response: bool = True) -> None:
+        if uuid == CHAR_FAN_OFF:
+            fake_client.writes.append((uuid, bytes(data)))
+            return
+        await real_write(uuid, data, response)
+
+    fake_client.write_gatt_char = _lose_fan_off  # type: ignore[method-assign]
+
+    await device.async_turn_everything_off()
+
+    assert [uuid for uuid, _ in fake_client.writes] == [
+        CHAR_HEAT_OFF,
+        CHAR_FAN_OFF,
+        CHAR_FAN_OFF,
+    ]
+
+
 async def test_model_and_mains_are_read(
     fake_client: FakeBleakClient, mock_establish_connection: AsyncMock
 ) -> None:
