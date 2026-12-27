@@ -3,24 +3,20 @@
 This page describes the next releases and the ongoing work. GitHub has the
 current issue lists and progress for each [milestone](https://github.com/JustBeanie/hass-volcano-hybrid/milestones).
 
-## [4.4.3](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/12)
-
-Release now. Home Assistant 2026.12 logs a deprecation warning at startup
-because the integration uses the `UNDEFINED` alias, which is removed in
-2027.12. The minimum supported version stays 2026.11.0. [Changelog](CHANGELOG.md)
-
-- Stop using the deprecated `UNDEFINED` alias. [#118](https://github.com/JustBeanie/hass-volcano-hybrid/issues/118)
-- Publish the patch. [#114](https://github.com/JustBeanie/hass-volcano-hybrid/issues/114)
-
 ## [4.4.4](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/13)
 
-Target mid-December 2026. Pick up small, independent improvements as time
-allows. Unfinished items can roll forward from 4.4.3.
+Release now. Faster Volcano temperatures, a **Ready** that waits for the
+target, Charging and battery details for the Crafty, and a long list of fixes.
+The minimum supported version stays 2026.11.0. [Changelog](CHANGELOG.md)
 
-- Add the Bluetooth troubleshooting guide. [#67](https://github.com/JustBeanie/hass-volcano-hybrid/issues/67)
-- Check that the minimum Home Assistant version stays in sync across HACS, the test pin, and the blueprints. [#98](https://github.com/JustBeanie/hass-volcano-hybrid/issues/98)
-- Move annotation-only imports into type-checking blocks. [#103](https://github.com/JustBeanie/hass-volcano-hybrid/issues/103)
-- Consolidate duplicate Volcano temperature decoder tests. [#104](https://github.com/JustBeanie/hass-volcano-hybrid/issues/104)
+## [4.5.0](https://github.com/JustBeanie/hass-volcano-hybrid/milestone/14)
+
+Rework the Bluetooth link so a command never waits behind a poll, and measure
+the difference on a real Volcano.
+
+- Model the link as one explicit state. [#73](https://github.com/JustBeanie/hass-volcano-hybrid/issues/73)
+- Split the connection lock from reads and writes. [#55](https://github.com/JustBeanie/hass-volcano-hybrid/issues/55)
+- Confirm the Crafty and Crafty+ on real hardware. [#24](https://github.com/JustBeanie/hass-volcano-hybrid/issues/24)
 
 ## Ongoing milestones
 
