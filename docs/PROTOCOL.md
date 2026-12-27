@@ -76,6 +76,9 @@ one, which once showed as a steady 40 °C.
 | `MASK_VIBRATION_OFF` | `0x0400` | Register 3: vibration off, so clear means on | magikh0e | Documented |
 | `REGISTER_SET_FLAG` | `0x00010000` | Registers 2 and 3: with it a write sets the mask, without it the write clears the mask | magikh0e | Documented |
 
+Register 2 also has a bit `0x2000` that nothing here uses. On V01.03 it was seen
+to flip about once a second while the block cooled down, and each flip is pushed.
+
 ## Crafty and Crafty+
 
 In `crafty.py`. The base is `xxxxxxxx-4c45-4b43-4942-265a524f5453`. Values are

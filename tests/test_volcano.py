@@ -1198,3 +1198,19 @@ async def test_register_2_is_pushed(pushing: VolcanoHybrid) -> None:
 
     assert told == [MASK_FAHRENHEIT]
     assert pushing.state.display_fahrenheit is True
+
+
+async def test_the_cooling_blink_shows_nothing(pushing: VolcanoHybrid) -> None:
+    """Bytes from a V01.03 cooling down, which flips a bit once a second.
+
+    Each flip used to show the temperature with it, past its half minute.
+    """
+    pushing._handle_notification(CHAR_REGISTER2, bytes.fromhex("00220000"))
+    shown: list[float | None] = []
+    pushing.register_callback(lambda state: shown.append(state.current_temperature))
+
+    for raw in ("00020000", "00220000", "00020000"):
+        pushing._handle_notification(CHAR_REGISTER2, bytes.fromhex(raw))
+        assert pushing.state.raw["status_register_2"] == raw
+
+    assert shown == []

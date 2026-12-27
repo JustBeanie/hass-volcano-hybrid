@@ -108,6 +108,9 @@ R2_ERROR_FLAGS: dict[int, str] = {
     0x0010: "heater_feedback_low",
     0x0020: "heater_feedback_high",
 }
+# The bits of register 2 that anything here reads. Another one, 0x2000, flips
+# about once a second for as long as the block cools down.
+_R2_USED = MASK_R2_ERR | MASK_SERVICE_MODE | MASK_FAHRENHEIT | MASK_DISPLAY_COOLING_OFF
 # Status register 3 (PRJSTAT3): hardware settings.
 MASK_VIBRATION_OFF = 0x0400  # inverted: clear means vibration is on
 
@@ -373,11 +376,23 @@ class VolcanoHybrid(StorzBickelDevice):
         elif uuid == CHAR_TARGET_TEMP:
             self._handle_pushed_target(data)
         elif uuid == CHAR_REGISTER2:
-            if _decode_register(data) not in (None, self._state.status2):
-                self._store_register(2, data)
-                self._notify_listeners()
+            self._handle_pushed_register2(data)
         else:
             self._notification_handler(None, bytearray(data))
+
+    def _handle_pushed_register2(self, data: bytes) -> None:
+        """Store register 2, and show it if a bit that is used has changed.
+
+        Showing every change would show the temperature with it, once a second
+        while the block cools down.
+        """
+        value = _decode_register(data)
+        if value is None:
+            return
+        before = self._state.status2
+        self._store_register(2, data)
+        if before is None or (value ^ before) & _R2_USED:
+            self._notify_listeners()
 
     def _handle_pushed_temperature(self, data: bytes) -> None:
         """Store a pushed temperature, and show it soon."""
