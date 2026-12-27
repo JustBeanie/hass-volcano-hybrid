@@ -99,6 +99,10 @@ package's version is the Home Assistant version tested. The second Pytest job
 installs the newest release, betas included, so the code is checked at both
 ends of the supported range.
 
+`tests/test_minimum_version.py` fails CI when `hacs.json`, the
+`requirements_test.txt` pin and the blueprints don't name the same version. It
+doesn't read `README.md` or this file.
+
 When the minimum moves, change all of these in the same pull request:
 
 - `hacs.json`: `homeassistant`
