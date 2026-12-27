@@ -16,7 +16,7 @@ with the code in both directions, so a constant without a row fails CI.
 ## Sources
 
 - **magikh0e**: [VOLCANO_BLE_SPEC.md](https://github.com/magikh0e/home-assistant-volcano-hybrid/blob/main/VOLCANO_BLE_SPEC.md), decoded from the firmware.
-- **SavageNL Crafty**, **SavageNL Venty**: `CRAFTY_BLE_SPEC.md` and `VENTY_BLE_SPEC.md` in [SavageNL/home-assistant-volcano-hybrid](https://github.com/SavageNL/home-assistant-volcano-hybrid), read from the vendor's web app.
+- **SavageNL Crafty**, **SavageNL Venty**: `CRAFTY_BLE_SPEC.md` and `VENTY_BLE_SPEC.md` in [SavageNL/home-assistant-volcano-hybrid](https://github.com/SavageNL/home-assistant-volcano-hybrid), read from the vendor's web app. The Crafty's battery values are not in the app: they come from community clients and were checked against one Crafty+ on V03.25.
 - **lorek123**: [lorek123/snb-ble](https://github.com/lorek123/snb-ble), measured on a Crafty+ with firmware V04.26.
 
 ## Volcano Hybrid
@@ -24,12 +24,10 @@ with the code in both directions, so a constant without a row fails CI.
 In `volcano.py`. The base is `xxxxxxxx-5354-4f52-5a26-4249434b454c`. Numbers are
 little-endian.
 
-!!! danger "Status register 1 is read-only"
-
-    Writing `1010000c` can stop the pump and leaves a wrong value in the
-    register until the Volcano is unplugged. Never work out a temperature from
-    it either: with the pump running its high byte looks like one, which once
-    showed as a steady 40 °C.
+**Status register 1 is read-only.** Writing `1010000c` can stop the pump, and
+leaves a wrong value in the register until the Volcano is unplugged. Never work
+out a temperature from it either: with the pump running its high byte looks like
+one, which once showed as a steady 40 °C.
 
 | Constant | Value | Meaning | Source | Confidence |
 | --- | --- | --- | --- | --- |
@@ -101,16 +99,16 @@ download also reads `13`, `43` and `b3` to `183` raw.
 | `CHAR_MINUTES` | `000001e3` | Minutes on top of the hours | SavageNL Crafty | App |
 | `CHAR_STATUS1` | `00000093` | Status register 1 | SavageNL Crafty | App |
 | `CHAR_STATUS2` | `000001c3` | Status register 2, settings | SavageNL Crafty | App |
-| `CHAR_SYSTEM_STATUS` | `00000083` | System status. **Never written** | SavageNL Crafty, lorek123 | Community |
-| `CHAR_BATTERY_STATUS1` | `00000063` | Battery status 1 | SavageNL Crafty, lorek123 | Community |
-| `CHAR_BATTERY_STATUS2` | `00000073` | Battery status 2 | SavageNL Crafty, lorek123 | Community |
+| `CHAR_SYSTEM_STATUS` | `00000083` | System status. **Never written** | SavageNL Crafty | App |
+| `CHAR_BATTERY_STATUS1` | `00000063` | Battery status 1 | SavageNL Crafty | App |
+| `CHAR_BATTERY_STATUS2` | `00000073` | Battery status 2 | SavageNL Crafty | App |
 | `CHAR_CHARGER_STATUS` | `000000a3` | Charger: 0 unplugged, 2 charging. Read only without the status words above | J-Cat/crafty-control, sasquatch-jr/VapeLog | Community |
-| `CHAR_BATTERY_VOLTAGE` | `000000b3` | Battery voltage, mV | lorek123 | Community |
-| `CHAR_BATTERY_CURRENT` | `000000e3` | Battery current, mA, positive either way | lorek123 | Community |
-| `CHAR_FULL_CAPACITY` | `00000143` | Capacity when full, mAh | lorek123 | Community |
-| `CHAR_DISCHARGE_CYCLES` | `00000163` | Discharge cycles | lorek123 | Community |
-| `CHAR_CHARGE_CYCLES` | `00000173` | Charge cycles | lorek123 | Community |
-| `CHAR_DESIGN_CAPACITY` | `00000183` | Capacity when new, mAh. **Never written** | lorek123 | Community |
+| `CHAR_BATTERY_VOLTAGE` | `000000b3` | Battery voltage, mV | SavageNL Crafty | Community |
+| `CHAR_BATTERY_CURRENT` | `000000e3` | Battery current, mA, positive either way | SavageNL Crafty | Community |
+| `CHAR_FULL_CAPACITY` | `00000143` | Capacity when full, mAh | SavageNL Crafty | Community |
+| `CHAR_DISCHARGE_CYCLES` | `00000163` | Discharge cycles | SavageNL Crafty | Community |
+| `CHAR_CHARGE_CYCLES` | `00000173` | Charge cycles | SavageNL Crafty | Community |
+| `CHAR_DESIGN_CAPACITY` | `00000183` | Capacity when new, mAh. **Never written** | SavageNL Crafty | Community |
 
 | Constant | Value | Meaning | Source | Confidence |
 | --- | --- | --- | --- | --- |
