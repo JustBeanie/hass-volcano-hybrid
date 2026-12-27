@@ -77,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Volcano's temperature follows the device within about a second while it
+  heats**, instead of a reading every 10 seconds, and a target set on the device
+  shows straight away. It sends both by itself; the polls stay, in case
+  one is lost. This adds rows to the database: about three times as many
+  temperatures for a session.
 - The target temperature moves in 1° steps instead of 5°, and in °F a step
   always moves it (#123).
 - Crafty: the switch called *Automatic Bluetooth shutdown* is now **Permanent

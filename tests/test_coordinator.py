@@ -14,7 +14,11 @@ from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_fire_time_changed,
+)
 
 from custom_components.storzandbickel_ble.ble_device import (
     ConnectionFailure,
@@ -23,12 +27,16 @@ from custom_components.storzandbickel_ble.ble_device import (
 from custom_components.storzandbickel_ble.const import (
     ACTIVE_INTERVAL,
     DOMAIN,
+    EVENT_DEVICE,
     IDLE_INTERVAL,
     ISSUE_CONNECTION_REFUSED,
     ISSUE_CONNECTION_UNRESPONSIVE,
+    TRIGGER_FAULT_RAISED,
 )
 from custom_components.storzandbickel_ble.coordinator import UNRESPONSIVE_THRESHOLD
 from custom_components.storzandbickel_ble.volcano import (
+    CHAR_CURRENT_TEMP,
+    CHAR_REGISTER2,
     CHAR_STATUS_REGISTER,
 )
 
@@ -447,9 +455,9 @@ async def test_a_connected_push_does_not_postpone_the_next_poll(
 ) -> None:
     """A notification reaches the entities without touching the poll timer.
 
-    Pushes carry no temperature. Routing them through async_set_updated_data
-    reset the refresh timer on every status-bit change, which stretched the
-    10 s temperature cadence whenever the setpoint bit flickered.
+    A push carries one value. Routing them through async_set_updated_data
+    reset the refresh timer on every one, which stretched the 10 s cadence
+    whenever the setpoint bit flickered.
     """
     coordinator = loaded_entry.runtime_data
 
@@ -704,3 +712,36 @@ async def test_the_device_page_shows_the_ble_firmware_as_hardware(
     updated = registry.async_get(device.id)
     assert updated is not None
     assert updated.hw_version == "V01.01.00.00"
+
+
+async def test_a_pushed_temperature_does_not_slow_the_polls(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """Shown without a poll, which still comes: a push may be lost."""
+    coordinator = loaded_entry.runtime_data
+    fake_client.reads[CHAR_STATUS_REGISTER] = RAW_STATUS_HEATING
+    await coordinator.async_refresh()
+
+    hot = (1000).to_bytes(4, "little")
+    fake_client.reads[CHAR_CURRENT_TEMP] = hot
+    fake_client.notify_callbacks[CHAR_CURRENT_TEMP](None, bytearray(hot))
+    assert hass.states.get(CLIMATE).attributes["current_temperature"] == 100
+    await coordinator.async_refresh()
+
+    assert coordinator.update_interval == ACTIVE_INTERVAL
+
+
+async def test_a_pushed_fault_is_polled_for_at_once(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """The fault trigger names the logged fault, which only a poll reads."""
+    coordinator = loaded_entry.runtime_data
+    events = async_capture_events(hass, EVENT_DEVICE)
+    fault = (0x0008).to_bytes(4, "little")
+    fake_client.reads[CHAR_REGISTER2] = fault
+
+    fake_client.notify_callbacks[CHAR_REGISTER2](None, bytearray(fault))
+    await hass.async_block_till_done()
+
+    assert [event.data["type"] for event in events] == [TRIGGER_FAULT_RAISED]
+    assert coordinator._last_any_fault is True

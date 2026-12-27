@@ -227,19 +227,28 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         """Handle a state update pushed from the device.
 
         Never routed through async_set_updated_data. That call resets the
-        refresh timer, and a push carries only the status register -- the
-        temperature comes from polls alone. Each push therefore postponed the
-        next temperature read by a full interval; once 3.3.0 published every
-        status-bit change, "target reached" flickering around the setpoint
-        stretched the 10 s cadence to 15 s and more. It would also have
+        refresh timer, and a push carries a single value. Each push therefore
+        postponed the next full read by an interval; once 3.3.0 published
+        every status-bit change, "target reached" flickering around the
+        setpoint stretched the 10 s cadence to 15 s and more, and with a push
+        for every degree there would be no polls at all. It would also have
         recorded a dropped link as a successful update. The coordinator's data
         is the same DeviceState object the device mutates, so notifying the
         listeners is all a push needs.
         """
         self.async_update_listeners()
         # Not the fault trigger: its payload names the newest logged fault,
-        # and the log is only re-read by the poll that follows.
+        # and the log is only re-read by a poll, so ask for one.
         self._async_fire_edges(include_fault=False)
+        if (
+            self._last_any_fault is False
+            and self.device.state.any_fault
+            and self._poll_done is None
+            and not self._unloading
+        ):
+            self.config_entry.async_create_task(
+                self.hass, self.async_request_refresh(), eager_start=True
+            )
 
     @callback
     def async_set_ble_device(

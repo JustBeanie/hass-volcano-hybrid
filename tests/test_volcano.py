@@ -7,11 +7,14 @@ lock in the decoding bugs that were fixed in the rewrite.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
+import time
 from unittest.mock import AsyncMock, patch
 
 from bleak.exc import BleakError
 import pytest
 
+from custom_components.storzandbickel_ble import volcano
 from custom_components.storzandbickel_ble.ble_device import (
     ADAPTER_CACHE_RESET_AFTER,
     SETTING_READS,
@@ -995,7 +998,7 @@ async def test_disconnecting_does_not_rely_on_the_callback(
     device.set_ble_device(make_ble_device())
     await device.async_update()
     assert device._static_info_read is True
-    assert device._subscribed == {CHAR_STATUS_REGISTER}
+    assert device._subscribed == set(VolcanoHybrid.notify_characteristics)
 
     await device.async_disconnect()
 
@@ -1087,3 +1090,111 @@ async def test_registers_do_not_outlive_the_link(
     await device.async_disconnect()
     assert device.state.display_fahrenheit is None
     assert device.state.raw["status_register_2"] is None
+
+
+def _celsius(value: float) -> bytes:
+    """Return a temperature the way the device sends it."""
+    return round(value * 10).to_bytes(4, "little", signed=True)
+
+
+@pytest.fixture
+async def pushing(
+    mock_establish_connection: AsyncMock, fake_client: FakeBleakClient
+) -> AsyncGenerator[VolcanoHybrid]:
+    """Return a connected, heating device at 100 °C that has pushed that."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = _celsius(100)
+    fake_client.reads[CHAR_STATUS_REGISTER] = RAW_STATUS_HEATING
+    device = VolcanoHybrid(ADDRESS)
+    device.set_ble_device(make_ble_device())
+    await device.async_update()
+    device._handle_notification(CHAR_CURRENT_TEMP, _celsius(100))
+    yield device
+    await device.async_disconnect()
+
+
+async def test_pushed_temperatures_are_stored_at_once_and_shown_once_a_second(
+    pushing: VolcanoHybrid,
+) -> None:
+    """A fast ramp must not write every entity for every degree."""
+    shown: list[float | None] = []
+    pushing.register_callback(lambda state: shown.append(state.current_temperature))
+
+    with patch(f"{volcano.__name__}.ACTIVE_PUBLISH_INTERVAL", 0.05):
+        for value in (101, 102, 102, 103):
+            pushing._handle_notification(CHAR_CURRENT_TEMP, _celsius(value))
+        assert pushing.state.current_temperature == 103
+        assert shown == [101]
+        await asyncio.sleep(0.1)
+
+    assert shown == [101, 103]
+
+
+async def test_turning_the_heater_on_ends_the_slow_pace(
+    pushing: VolcanoHybrid,
+) -> None:
+    """A cooling device is shown every half minute, a heating one is not."""
+    shown: list[float | None] = []
+    pushing._handle_notification(CHAR_STATUS_REGISTER, bytes(4))
+    pushing._publish_temperature()
+    pushing.register_callback(lambda state: shown.append(state.current_temperature))
+
+    pushing._handle_notification(CHAR_CURRENT_TEMP, _celsius(99))
+    await asyncio.sleep(0)
+    assert shown == []
+
+    pushing._handle_notification(CHAR_STATUS_REGISTER, RAW_STATUS_HEATING)
+    with patch(f"{volcano.__name__}.ACTIVE_PUBLISH_INTERVAL", 0):
+        pushing._handle_notification(CHAR_CURRENT_TEMP, _celsius(101))
+    assert shown == [99, 101]
+    assert pushing._publish_timer is None
+
+
+async def test_nothing_is_shown_after_the_link_ends(pushing: VolcanoHybrid) -> None:
+    """A temperature waiting to be shown goes with the link it came from."""
+    pushing._publish_temperature()
+    pushing._handle_notification(CHAR_CURRENT_TEMP, _celsius(101))
+    assert pushing._publish_timer is not None
+
+    await pushing.async_disconnect()
+
+    assert pushing._publish_timer is None
+
+
+async def test_a_push_that_is_not_a_temperature_is_ignored(
+    pushing: VolcanoHybrid,
+) -> None:
+    """An empty notification must not blank the temperature."""
+    pushing._handle_notification(CHAR_CURRENT_TEMP, b"")
+    assert pushing.state.current_temperature == 100
+
+
+async def test_a_late_echo_does_not_undo_a_newer_target(
+    pushing: VolcanoHybrid,
+) -> None:
+    """The device echoes each target; one from before must not come back."""
+    told: list[float | None] = []
+    pushing.register_callback(lambda state: told.append(state.target_temperature))
+    await pushing.async_set_target_temperature(190)
+    await pushing.async_set_target_temperature(195)
+
+    pushing._handle_notification(CHAR_TARGET_TEMP, _celsius(190))
+    assert pushing.state.target_temperature == 195
+    assert told == []
+
+    # Set on the device a while later. Only a change is news.
+    pushing._target_written_at = time.monotonic() - volcano.OPTIMISTIC_WINDOW
+    pushing._handle_notification(CHAR_TARGET_TEMP, _celsius(200))
+    pushing._handle_notification(CHAR_TARGET_TEMP, _celsius(200))
+    assert told == [200]
+
+
+async def test_register_2_is_pushed(pushing: VolcanoHybrid) -> None:
+    """Regulation faults and display settings arrive without a poll."""
+    told: list[int | None] = []
+    pushing.register_callback(lambda state: told.append(state.status2))
+
+    for raw in (b"", bytes(4), MASK_FAHRENHEIT.to_bytes(4, "little")):
+        pushing._handle_notification(CHAR_REGISTER2, raw)
+
+    assert told == [MASK_FAHRENHEIT]
+    assert pushing.state.display_fahrenheit is True

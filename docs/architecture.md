@@ -18,7 +18,7 @@ You press the heat button on the Volcano.
 3. **`coordinator.py`** registered `_handle_push_update` as a listener. It tells the
    entities with `async_update_listeners`, and fires device triggers from
    `_async_fire_edges`. It does not use `async_set_updated_data`, which would
-   put off the next poll, and with it the next temperature.
+   put off the next poll, which checks that no push was lost.
 4. **`climate.py`**, `switch.py` and the other platforms read their value from the
    state when Home Assistant asks. `available` in `entity.py` decides whether
    there is one to show.

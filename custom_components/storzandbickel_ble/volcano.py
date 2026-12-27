@@ -153,6 +153,13 @@ FAULT_CODES: dict[int, tuple[str, str]] = {
 # a nonsense number.
 TEMP_INVALID_BELOW = 0.0
 
+# The temperature moves by up to three degrees a second while heating. Every
+# change is stored at once, but shown at most this often, in seconds. Less often
+# while it only cools down: nobody waits for that, and each one shown is a row in
+# Home Assistant's database.
+ACTIVE_PUBLISH_INTERVAL = 1.0
+IDLE_PUBLISH_INTERVAL = 30.0
+
 # The screen brightness is a percentage.
 MAX_BRIGHTNESS = 100
 
@@ -313,7 +320,12 @@ class VolcanoHybrid(StorzBickelDevice):
     """Bluetooth LE client for a single Volcano Hybrid."""
 
     required_characteristics: ClassVar[frozenset[str]] = REQUIRED_CHARACTERISTICS
-    notify_characteristics: ClassVar[tuple[str, ...]] = (CHAR_STATUS_REGISTER,)
+    notify_characteristics: ClassVar[tuple[str, ...]] = (
+        CHAR_STATUS_REGISTER,
+        CHAR_CURRENT_TEMP,
+        CHAR_TARGET_TEMP,
+        CHAR_REGISTER2,
+    )
 
     def __init__(self, address: str) -> None:
         """Initialize the client for ``address``."""
@@ -328,6 +340,10 @@ class VolcanoHybrid(StorzBickelDevice):
         # An off compares it after its wait to see whether it is still the
         # newest command; see _async_turn_off.
         self._switch_writes = {MASK_HEATER: 0, MASK_FAN: 0}
+        # Showing a pushed temperature that came too soon after the last one.
+        self._publish_timer: asyncio.TimerHandle | None = None
+        self._published_at = -IDLE_PUBLISH_INTERVAL
+        self._target_written_at: float | None = None
 
     @property
     def state(self) -> VolcanoState:
@@ -343,6 +359,7 @@ class VolcanoHybrid(StorzBickelDevice):
         """
         super()._forget_link_info()
         self._device_info_read_at = None
+        self._cancel_publish()
         # Kept through a failed read, so they must not outlive the link.
         for number in REGISTERS:
             self._store_register(number, None)
@@ -350,8 +367,82 @@ class VolcanoHybrid(StorzBickelDevice):
     # -- notifications -----------------------------------------------------
 
     def _handle_notification(self, uuid: str, data: bytes) -> None:
-        """Route a notification; the status register is the only one."""
-        self._notification_handler(None, bytearray(data))
+        """Route a notification to whatever it is a new value of."""
+        if uuid == CHAR_CURRENT_TEMP:
+            self._handle_pushed_temperature(data)
+        elif uuid == CHAR_TARGET_TEMP:
+            self._handle_pushed_target(data)
+        elif uuid == CHAR_REGISTER2:
+            if _decode_register(data) not in (None, self._state.status2):
+                self._store_register(2, data)
+                self._notify_listeners()
+        else:
+            self._notification_handler(None, bytearray(data))
+
+    def _handle_pushed_temperature(self, data: bytes) -> None:
+        """Store a pushed temperature, and show it soon."""
+        if _decode_temperature(data) is None:
+            return
+        before = self._state.current_temperature
+        self._store_temperature(data)
+        if self._state.current_temperature == before:
+            return
+        # Worked out again each time: turning the heater on ends the slow pace.
+        self._cancel_publish()
+        working = self._state.heater_on or self._state.fan_on
+        interval = ACTIVE_PUBLISH_INTERVAL if working else IDLE_PUBLISH_INTERVAL
+        wait = self._published_at + interval - time.monotonic()
+        if wait <= 0:
+            self._publish_temperature()
+        else:
+            self._publish_timer = asyncio.get_running_loop().call_later(
+                wait, self._publish_temperature
+            )
+
+    def _publish_temperature(self) -> None:
+        """Tell the listeners about the newest temperature."""
+        self._cancel_publish()
+        self._published_at = time.monotonic()
+        self._notify_listeners()
+
+    def _cancel_publish(self) -> None:
+        """Forget a temperature waiting to be shown."""
+        if self._publish_timer is not None:
+            self._publish_timer.cancel()
+            self._publish_timer = None
+
+    def _handle_pushed_target(self, data: bytes) -> None:
+        """Store a target set on the device itself.
+
+        The device also echoes a target it was sent. An echo that arrives after
+        a newer target was sent would put the old one back for a moment, and
+        end a wait for the new one, so none is used shortly after a write. The
+        poll that follows every command reads the target anyway.
+        """
+        if (
+            self._target_written_at is not None
+            and time.monotonic() - self._target_written_at < OPTIMISTIC_WINDOW
+        ):
+            return
+        before = self._state.target_temperature
+        self._store_target(data)
+        if self._state.target_temperature != before:
+            self._notify_listeners()
+
+    def _store_temperature(self, raw: bytes | None) -> None:
+        """Store the current temperature; None while the probe has no reading."""
+        self._state.raw["current_temperature"] = raw.hex() if raw else None
+        current = _decode_temperature(raw)
+        self._state.current_temperature = (
+            None if current is None or current < TEMP_INVALID_BELOW else current
+        )
+
+    def _store_target(self, raw: bytes | None) -> None:
+        """Store the target temperature, if it is one the device can have."""
+        self._state.raw["target_temperature"] = raw.hex() if raw else None
+        target = _decode_temperature(raw)
+        if target is not None and MIN_TEMP <= target <= MAX_TEMP:
+            self._state.target_temperature = target
 
     def _notification_handler(self, _sender: Any, data: bytearray) -> None:
         """Handle a status register notification."""
@@ -416,21 +507,10 @@ class VolcanoHybrid(StorzBickelDevice):
         """Refresh and return the device state."""
         async with self._link():
             raw_current = await self._read(CHAR_CURRENT_TEMP)
-            self._state.raw["current_temperature"] = (
-                raw_current.hex() if raw_current else None
-            )
-            current = _decode_temperature(raw_current)
-            self._state.current_temperature = (
-                None if current is None or current < TEMP_INVALID_BELOW else current
-            )
+            self._store_temperature(raw_current)
 
             raw_target = await self._read(CHAR_TARGET_TEMP)
-            self._state.raw["target_temperature"] = (
-                raw_target.hex() if raw_target else None
-            )
-            target = _decode_temperature(raw_target)
-            if target is not None and MIN_TEMP <= target <= MAX_TEMP:
-                self._state.target_temperature = target
+            self._store_target(raw_target)
 
             # Kept on every poll even though notifications cover it: a dropped
             # notification would otherwise leave the heater reading "on" until
@@ -652,7 +732,9 @@ class VolcanoHybrid(StorzBickelDevice):
         """Set the target temperature in degrees Celsius."""
         value = self._clamp_target(celsius)
         async with self._link():
+            self._target_written_at = time.monotonic()
             await self._write(CHAR_TARGET_TEMP, struct.pack("<I", value * 10))
+            self._target_written_at = time.monotonic()
         self._state.target_temperature = float(value)
 
     async def async_set_brightness(self, percent: int) -> None:

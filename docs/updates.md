@@ -3,16 +3,14 @@
 The integration holds a **persistent Bluetooth connection** rather than connecting
 for each read. Over that connection:
 
-- **Every 10 seconds while the heater or fan is running** it polls the current
-  temperature, target temperature and status registers 1 and 2. The heat
-  block moves fast enough that a longer interval makes the climate card feel broken.
-- **Every 60 seconds once both are off.** There is no ramp left to watch, and a
-  cooling vaporizer does not need six polls a minute. Pressing a button in Home
-  Assistant restores the fast interval immediately.
-- **On change**, the device pushes its status register — heater and fan state — as a
-  BLE notification, so those update without waiting for the next poll whichever
-  interval is in force. The register is still polled as well, so a dropped
-  notification cannot leave the heater reading the wrong way round.
+- **As it happens**, the Volcano sends its temperature, target, heater, air and
+  fault state by itself, as a BLE notification. The temperature is shown at most
+  once a second while the heater or fan is running, and every 30 seconds while
+  it cools down, to keep the database small.
+- **Every 10 seconds while the heater or fan is running** a poll reads the same
+  values, because nothing says when a notification was lost.
+- **Every 60 seconds once both are off.** Pressing a button in Home Assistant
+  restores the fast interval immediately.
 - **Every 10 minutes** it re-reads the things that barely change: hours of operation,
   auto-off delay, screen brightness, status registers 3–5 and the error history.
   A new connection reads them all on its first poll. The history is also
