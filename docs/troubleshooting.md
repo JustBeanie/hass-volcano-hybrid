@@ -78,7 +78,7 @@ To enable an entity, open the device page, show the disabled entities, select
 the one you want and turn on **Enabled**.
 
 **Connected via** has a value only while connected. **Signal strength** is
-unavailable when the vaporizer is out of range. The **Link health** attributes
+unknown while nothing hears the vaporizer. The **Link health** attributes
 show the last failure, the last recovery and how often the link was reset.
 
 The two connection repairs appear only after several failures in a row:
