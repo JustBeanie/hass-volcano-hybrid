@@ -389,9 +389,6 @@
     }
   },
   "exceptions": {
-    "not_in_range": {
-      "message": "The device at {address} is not visible to any Bluetooth adapter or proxy."
-    },
     "command_failed": {
       "message": "The command could not be sent to the device: {error}"
     },

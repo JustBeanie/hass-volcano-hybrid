@@ -75,7 +75,7 @@ async def test_disconnecting_without_notifications(
     device = VolcanoHybrid(ADDRESS)
     device.set_ble_device(make_ble_device())
     await device.async_connect()
-    device._notifications_started = False
+    device._subscribed.clear()
 
     await device.async_disconnect()
 

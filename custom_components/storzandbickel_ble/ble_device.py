@@ -7,15 +7,20 @@ Volcano is where all of this was learned; see ``volcano.py`` for why each
 piece exists.
 
 All GATT traffic is serialized through a single lock held at exactly one level:
-the public coroutines acquire it, the private ``_read``/``_write`` helpers
-assume it is already held. Nothing below the lock may re-enter a public
-coroutine -- ``asyncio.Lock`` is not reentrant.
+the public coroutines acquire it through ``_link``, the private ``_read``/
+``_write`` helpers assume it is already held. Nothing below the lock may
+re-enter a public coroutine -- ``asyncio.Lock`` is not reentrant.
+
+``_link`` is also the only place that connects. A link that drops part-way
+through fails what was using it, rather than being reopened for each read
+that is left while every command queues behind the lock.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
@@ -223,18 +228,20 @@ def _decode_firmware(raw: bytes | None) -> str | None:
     return f"V{raw.hex()}"
 
 
+def _serves(client: BleakClientWithServiceCache, uuid: str) -> bool:
+    """Return whether the client's service table has a characteristic."""
+    try:
+        return client.services.get_characteristic(uuid) is not None
+    except BleakError:
+        # Service discovery never completed: nothing is resolvable.
+        return False
+
+
 def _missing_characteristics(
     client: BleakClientWithServiceCache, required: frozenset[str]
 ) -> list[str]:
     """Return the required characteristics the client's service table lacks."""
-    try:
-        services = client.services
-    except BleakError:
-        # Service discovery never completed: nothing is resolvable.
-        return sorted(required)
-    return sorted(
-        uuid for uuid in required if services.get_characteristic(uuid) is None
-    )
+    return sorted(uuid for uuid in required if not _serves(client, uuid))
 
 
 def _is_characteristic_not_found(err: BaseException | None) -> bool:
@@ -274,7 +281,8 @@ class StorzBickelDevice:
         self._state = state
         self._callbacks: list[Callable[[DeviceState], None]] = []
         self._static_info_read = False
-        self._notifications_started = False
+        # The characteristics whose notifications the current link delivers.
+        self._subscribed: set[str] = set()
         self._last_read_error: str | None = None
         # Writes per setting (characteristic, bit), so a check can tell that a
         # newer command has replaced the one it is checking.
@@ -392,7 +400,6 @@ class StorzBickelDevice:
             return
         _LOGGER.debug("%s: disconnected", self.address)
         self._client = None
-        self._notifications_started = False
         # Serial number and firmware are read once per connection, so a new link
         # has to read them again -- the device may have been swapped.
         self._forget_link_info()
@@ -401,15 +408,36 @@ class StorzBickelDevice:
         self._notify_listeners()
 
     def _forget_link_info(self) -> None:
-        """Make the next link read the device's details again.
+        """Make the next link subscribe and read the device's details again.
 
         Called wherever a link ends. A family that keeps its own schedule for
         those reads resets it here too, so the first poll on a new link reads
         them rather than whenever the schedule next falls due.
         """
+        self._subscribed.clear()
         self._static_info_read = False
 
     # -- connection --------------------------------------------------------
+
+    @asynccontextmanager
+    async def _link(self) -> AsyncGenerator[None]:
+        """Hold the lock with a live link, connecting first if there is none."""
+        async with self._lock:
+            await self._ensure_client()
+            yield
+
+    def _require_client(self) -> BleakClientWithServiceCache:
+        """Return the live client, without ever connecting.
+
+        A link that has gone was dropped by the device a moment ago, almost
+        always because it was unplugged or went out of range.
+        """
+        if (client := self._client) is None or not client.is_connected:
+            raise DeviceConnectionError(
+                f"{self.address} dropped the connection",
+                ConnectionFailure.NOT_VISIBLE,
+            )
+        return client
 
     async def _ensure_client(self) -> BleakClientWithServiceCache:
         """Return a live client, connecting if needed. Assumes the lock is held."""
@@ -451,16 +479,29 @@ class StorzBickelDevice:
         self._state.connected = True
         self._state.connected_via = _ble_device_source(ble_device)
 
-        try:
-            for uuid in self.notify_characteristics:
-                await client.start_notify(uuid, self._notification_callback(uuid))
-            self._notifications_started = bool(self.notify_characteristics)
-        except (BleakError, TimeoutError) as err:
-            # Notifications are an optimization where a family also polls; a
-            # family that cannot work without them fails its first read.
-            _LOGGER.debug("%s: could not subscribe: %s", self.address, err)
-
+        await self._async_subscribe(client)
         return client
+
+    async def _async_subscribe(self, client: BleakClientWithServiceCache) -> None:
+        """Subscribe to each notification the device serves.
+
+        Each on its own: one failing says nothing about the others.
+        Notifications are an optimization where a family also polls; a family
+        that cannot work without them fails its first read.
+        """
+        for uuid in self.notify_characteristics:
+            if not client.is_connected:
+                return
+            if not _serves(client, uuid):
+                continue
+            try:
+                await client.start_notify(uuid, self._notification_callback(uuid))
+            except (BleakError, TimeoutError) as err:
+                _LOGGER.debug(
+                    "%s: could not subscribe to %s: %s", self.address, uuid, err
+                )
+            else:
+                self._subscribed.add(uuid)
 
     def _notification_callback(self, uuid: str) -> Callable[[Any, bytearray], None]:
         """Return the bleak callback that routes ``uuid``'s notifications."""
@@ -473,7 +514,7 @@ class StorzBickelDevice:
     async def _async_establish(
         self, ble_device: BLEDevice, *, use_services_cache: bool
     ) -> BleakClientWithServiceCache:
-        """Open a link, raising CONNECT_FAILED if the device turns us away."""
+        """Open a link, or say whether the device is gone or turned us away."""
         try:
             return await establish_connection(
                 BleakClientWithServiceCache,
@@ -487,9 +528,19 @@ class StorzBickelDevice:
                 # device to work from.
                 ble_device_callback=lambda: self._ble_device or ble_device,
             )
-        except (BleakNotFoundError, BleakError, TimeoutError) as err:
+        except (BleakError, TimeoutError) as err:
+            # It can go away between being looked up and being connected to.
+            # The connector also reports an attempt that timed out as "not
+            # found", and that is what a phone app holding the link looks
+            # like, so a timeout still counts as being turned away.
+            gone = isinstance(err, BleakNotFoundError) and not isinstance(
+                err.__cause__, TimeoutError
+            )
             raise DeviceConnectionError(
-                f"Could not connect: {err}", ConnectionFailure.CONNECT_FAILED
+                f"Could not connect: {err}",
+                ConnectionFailure.NOT_VISIBLE
+                if gone
+                else ConnectionFailure.CONNECT_FAILED,
             ) from err
 
     async def _async_drop_client(self, client: BleakClientWithServiceCache) -> None:
@@ -511,8 +562,8 @@ class StorzBickelDevice:
 
     async def async_connect(self) -> None:
         """Connect to the device, raising DeviceConnectionError on failure."""
-        async with self._lock:
-            await self._ensure_client()
+        async with self._link():
+            pass
 
     async def _async_reset_link(self, *, reset_adapter_cache: bool) -> None:
         """Throw the link away so the next attempt rebuilds it from scratch.
@@ -528,7 +579,6 @@ class StorzBickelDevice:
         """
         client = self._client
         self._client = None
-        self._notifications_started = False
         # A new link has to read these again; they are only valid per-connection.
         self._forget_link_info()
         self._state.connected = False
@@ -552,20 +602,18 @@ class StorzBickelDevice:
             self._client = None
             if client is None:
                 return
-            notifying = self._notifications_started
+            subscribed = tuple(self._subscribed)
             # Set here rather than left to the disconnect callback, which a
             # link that is already gone may never deliver. The next link
             # reads the device's details again.
-            self._notifications_started = False
             self._forget_link_info()
             self._state.connected = False
             self._state.connected_via = None
-            if notifying:
-                for uuid in self.notify_characteristics:
-                    try:
-                        await client.stop_notify(uuid)
-                    except (BleakError, TimeoutError, EOFError) as err:
-                        _LOGGER.debug("%s: stop_notify failed: %s", self.address, err)
+            for uuid in subscribed:
+                try:
+                    await client.stop_notify(uuid)
+                except (BleakError, TimeoutError, EOFError) as err:
+                    _LOGGER.debug("%s: stop_notify failed: %s", self.address, err)
             try:
                 await client.disconnect()
             except (BleakError, TimeoutError, EOFError) as err:
@@ -586,7 +634,7 @@ class StorzBickelDevice:
         counts.
         """
         key = (uuid, mask)
-        async with self._lock:
+        async with self._link():
             await write()
             number = self._setting_writes.get(key, 0) + 1
             self._setting_writes[key] = number
@@ -594,11 +642,14 @@ class StorzBickelDevice:
                 return
         for _ in range(SETTING_READS - 1):
             await asyncio.sleep(SETTING_RETRY_DELAY)
-            async with self._lock:
-                if self._setting_writes[key] != number:
-                    return
-                if await self._setting_applied(uuid, mask, set_):
-                    return
+            if self._setting_writes[key] != number:
+                return
+            try:
+                async with self._link():
+                    if await self._setting_applied(uuid, mask, set_):
+                        return
+            except DeviceConnectionError as err:
+                _LOGGER.debug("%s: could not check %s: %s", self.address, uuid, err)
         raise SettingNotConfirmedError(
             f"{self.address} did not confirm 0x{mask:04x} in {uuid}"
         )
@@ -626,8 +677,15 @@ class StorzBickelDevice:
     # -- GATT primitives (lock must already be held) -----------------------
 
     async def _read(self, uuid: str) -> bytes | None:
-        """Read a characteristic, returning None if it is unavailable."""
-        client = await self._ensure_client()
+        """Read a characteristic, returning None if it is unavailable.
+
+        An optional one the device does not serve is never asked for: that
+        is a failed read on every poll, a timeout over a proxy, and an error
+        that hides the one worth reporting.
+        """
+        client = self._require_client()
+        if uuid not in self.required_characteristics and not _serves(client, uuid):
+            return None
         try:
             return bytes(await client.read_gatt_char(uuid))
         except (BleakError, TimeoutError) as err:
@@ -657,11 +715,12 @@ class StorzBickelDevice:
                 raise
             _LOGGER.debug("%s: %s, rebuilding the link", self.address, err)
             await self._async_reset_link(reset_adapter_cache=True)
+            await self._ensure_client()
             await self._write_once(uuid, data)
 
     async def _write_once(self, uuid: str, data: bytes) -> None:
         """Write a characteristic on the current link."""
-        client = await self._ensure_client()
+        client = self._require_client()
         try:
             await client.write_gatt_char(uuid, data, response=True)
         except (BleakError, TimeoutError) as err:

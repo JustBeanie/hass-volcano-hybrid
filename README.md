@@ -279,7 +279,7 @@ so a command pressed during an outage fails straight away rather than hanging â€
 and drop to the 60-second interval. Going out of sight logs one INFO line, not
 an error.
 The moment it advertises again, Home Assistant reconnects, including when the
-config entry was left retrying setup because the device was off at startup.
+device was off while Home Assistant started.
 
 ## Blueprints
 

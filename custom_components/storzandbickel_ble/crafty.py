@@ -174,8 +174,6 @@ class CraftyDevice(StorzBickelDevice):
     required_characteristics: ClassVar[frozenset[str]] = frozenset(
         {CHAR_CURRENT_TEMP, CHAR_TARGET_TEMP, CHAR_STATUS1}
     )
-    # Optional ones last: a subscribe failing stops the rest, and the
-    # countdown only exists on newer firmware.
     notify_characteristics: ClassVar[tuple[str, ...]] = (
         CHAR_CURRENT_TEMP,
         CHAR_BATTERY,
@@ -231,8 +229,7 @@ class CraftyDevice(StorzBickelDevice):
 
     async def async_update(self) -> CraftyState:
         """Refresh and return the device state."""
-        async with self._lock:
-            await self._ensure_client()
+        async with self._link():
             for uuid in (
                 CHAR_CURRENT_TEMP,
                 CHAR_TARGET_TEMP,
@@ -271,7 +268,6 @@ class CraftyDevice(StorzBickelDevice):
                 state.minutes_of_operation = _decode_int(await self._read(CHAR_MINUTES))
                 self._static_info_read = True
 
-            self._state.connected = True
             return self._state
 
     # -- commands ----------------------------------------------------------
@@ -287,14 +283,14 @@ class CraftyDevice(StorzBickelDevice):
     async def async_turn_heater_on(self) -> None:
         """Turn the heater on."""
         self._require_control()
-        async with self._lock:
+        async with self._link():
             await self._write(CHAR_HEAT_ON, b"\x00\x00")
         self._state.heater_on = True
 
     async def async_turn_heater_off(self) -> None:
         """Turn the heater off."""
         self._require_control()
-        async with self._lock:
+        async with self._link():
             await self._write(CHAR_HEAT_OFF, b"\x00\x00")
         self._state.heater_on = False
 
@@ -308,7 +304,7 @@ class CraftyDevice(StorzBickelDevice):
         and writing that back would undo a boost changed on the device since.
         """
         value = self._clamp_target(celsius)
-        async with self._lock:
+        async with self._link():
             if (raw_boost := await self._read(CHAR_BOOST)) is not None:
                 self._apply(CHAR_BOOST, raw_boost)
             await self._write(CHAR_TARGET_TEMP, struct.pack("<H", value * 10))
@@ -320,14 +316,14 @@ class CraftyDevice(StorzBickelDevice):
         """Set the boost offset added to the target while boosting."""
         headroom = self.max_temp - (self._state.target_temperature or 0)
         value = _clamp_boost(offset, headroom)
-        async with self._lock:
+        async with self._link():
             await self._write(CHAR_BOOST, struct.pack("<H", value * 10))
         self._state.boost_offset = float(value)
 
     async def async_set_led_brightness(self, percent: int) -> None:
         """Set the LED brightness, 0-100."""
         value = max(0, min(100, int(percent)))
-        async with self._lock:
+        async with self._link():
             await self._write(CHAR_LED_BRIGHTNESS, struct.pack("<H", value))
         self._state.led_brightness = value
 
@@ -379,6 +375,6 @@ class CraftyDevice(StorzBickelDevice):
         clears itself.
         """
         self._require_control()
-        async with self._lock:
+        async with self._link():
             await self._async_write_status2(MASK_FIND, True)
             self._apply(CHAR_STATUS2, await self._read(CHAR_STATUS2))

@@ -393,9 +393,7 @@ class VolcanoHybrid(StorzBickelDevice):
 
     async def async_update(self) -> VolcanoState:
         """Refresh and return the device state."""
-        async with self._lock:
-            await self._ensure_client()
-
+        async with self._link():
             raw_current = await self._read(CHAR_CURRENT_TEMP)
             self._state.raw["current_temperature"] = (
                 raw_current.hex() if raw_current else None
@@ -466,7 +464,6 @@ class VolcanoHybrid(StorzBickelDevice):
                 await self._read_history()
             self._fault_seen = self._state.any_fault
 
-            self._state.connected = True
             return self._state
 
     async def _read_device_information(self) -> None:
@@ -548,7 +545,7 @@ class VolcanoHybrid(StorzBickelDevice):
         Counted only once written: an "on" that failed must not stop a lost
         "off" from being sent again.
         """
-        async with self._lock:
+        async with self._link():
             await self._write(uuid, bytes([0]))
             self._switch_writes[mask] += 1
             return self._switch_writes[mask]
@@ -586,7 +583,7 @@ class VolcanoHybrid(StorzBickelDevice):
         off, so only the newest command (``number``) is checked.
         """
         await asyncio.sleep(OFF_CONFIRM_DELAY)
-        async with self._lock:
+        async with self._link():
             if self._switch_writes[mask] != number:
                 return
             value = _decode_register(await self._read(CHAR_STATUS_REGISTER))
@@ -598,14 +595,14 @@ class VolcanoHybrid(StorzBickelDevice):
     async def async_set_target_temperature(self, celsius: float) -> None:
         """Set the target temperature in degrees Celsius."""
         value = self._clamp_target(celsius)
-        async with self._lock:
+        async with self._link():
             await self._write(CHAR_TARGET_TEMP, struct.pack("<I", value * 10))
         self._state.target_temperature = float(value)
 
     async def async_set_brightness(self, percent: int) -> None:
         """Set the screen brightness as a percentage."""
         value = max(0, min(100, int(percent)))
-        async with self._lock:
+        async with self._link():
             await self._write(CHAR_BRIGHTNESS, struct.pack("<H", value))
         self._state.brightness = value
 
@@ -613,7 +610,7 @@ class VolcanoHybrid(StorzBickelDevice):
         """Set the auto-off delay in minutes."""
         value = max(MIN_AUTO_OFF_MINUTES, min(MAX_AUTO_OFF_MINUTES, int(minutes)))
         payload = struct.pack("<H", value * 60)
-        async with self._lock:
+        async with self._link():
             try:
                 await self._write(CHAR_AUTO_OFF_SETTING, payload)
             except DeviceConnectionError:

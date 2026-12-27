@@ -10,6 +10,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.storzandbickel_ble.ble_device import (
+    ConnectionFailure,
+    DeviceConnectionError,
+)
 from custom_components.storzandbickel_ble.const import (
     CONF_AUTO_CONNECT_DELAY,
     CONF_DELAYED_RECONNECT_DELAY,
@@ -173,8 +177,8 @@ async def test_rediscovery_reloads_a_retrying_entry(
     config_entry.add_to_hass(hass)
 
     with patch(
-        "custom_components.storzandbickel_ble.async_ble_device_from_address",
-        return_value=None,
+        "custom_components.storzandbickel_ble.volcano.VolcanoHybrid.async_update",
+        side_effect=DeviceConnectionError("nope", ConnectionFailure.CONNECT_FAILED),
     ):
         assert not await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()

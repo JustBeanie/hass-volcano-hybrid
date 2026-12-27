@@ -146,6 +146,9 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         # The options this entry was set up with that need a reload to change;
         # see _async_options_updated in __init__.py.
         self.reload_options: dict[str, Any] = {}
+        # Set while a poll runs, for whoever needs its result; see
+        # _async_bring_up.
+        self._poll_done: asyncio.Event | None = None
         # Set by a poll that found nothing can hear the device; see
         # _async_refresh_finished.
         self._quiet_failure: UpdateFailed | None = None
@@ -310,20 +313,44 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         which is what stops this from becoming a retry loop.
         """
         try:
-            await self.async_refresh()
+            await self._async_bring_up()
         finally:
             self._reconnect_pending = False
+
+    async def _async_bring_up(self) -> None:
+        """Poll to bring the link up, unless a running poll does so first.
+
+        The vaporizer keeps advertising while a poll is connecting to it, so
+        a second poll would only repeat every read of the first.
+        """
+        while (running := self._poll_done) is not None:
+            await running.wait()
+        if not self.device.connected:
+            await self.async_refresh()
 
     # -- polling -----------------------------------------------------------
 
     async def _async_update_data(self) -> DeviceState:
         """Fetch the current device state."""
+        self._poll_done = done = asyncio.Event()
+        try:
+            return await self._async_poll()
+        finally:
+            self._poll_done = None
+            done.set()
+
+    async def _async_poll(self) -> DeviceState:
+        """Run one poll and act on how it went."""
         # Assigned unconditionally: None means nothing can hear the device, and
         # recording that lets the connect attempt fail immediately instead of
         # working through a retry ladder against a BLEDevice that has gone.
-        self.device.set_ble_device(
-            async_ble_device_from_address(self.hass, self.address, connectable=True)
+        ble_device = async_ble_device_from_address(
+            self.hass, self.address, connectable=True
         )
+        self.device.set_ble_device(ble_device)
+        if ble_device is None and not self.device.connected:
+            # Nothing hears it, so the last signal strength means nothing.
+            self.device.state.rssi = None
 
         if not self.auto_connect and self.device.connected:
             if not self._within_demand_grace:
@@ -595,7 +622,7 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         )
         if enabled:
             self.config_entry.async_create_task(
-                self.hass, self.async_refresh(), eager_start=True
+                self.hass, self._async_bring_up(), eager_start=True
             )
             return
 

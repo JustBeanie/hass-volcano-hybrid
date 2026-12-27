@@ -476,7 +476,7 @@ async def test_notifications_are_optional(
         await device.async_connect()
 
     assert device.connected is True
-    assert device._notifications_started is False
+    assert device._subscribed == set()
 
 
 async def test_disconnect_tolerates_a_failing_client(
@@ -995,12 +995,12 @@ async def test_disconnecting_does_not_rely_on_the_callback(
     device.set_ble_device(make_ble_device())
     await device.async_update()
     assert device._static_info_read is True
-    assert device._notifications_started is True
+    assert device._subscribed == {CHAR_STATUS_REGISTER}
 
     await device.async_disconnect()
 
     assert device._static_info_read is False
-    assert device._notifications_started is False
+    assert device._subscribed == set()
     assert device.state.connected is False
     assert fake_client.notify_callbacks == {}
 

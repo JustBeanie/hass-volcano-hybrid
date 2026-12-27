@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from bleak.backends.device import BLEDevice
@@ -210,6 +211,18 @@ class FakeBleakClient:
     async def disconnect(self) -> None:
         """Mark the client as disconnected."""
         self.is_connected = False
+
+
+@contextmanager
+def out_of_range() -> Generator[None]:
+    """Have no adapter or proxy hear the device, at setup or in a poll."""
+    module = "custom_components.storzandbickel_ble"
+    lookup = "async_ble_device_from_address"
+    with (
+        patch(f"{module}.{lookup}", return_value=None),
+        patch(f"{module}.coordinator.{lookup}", return_value=None),
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)

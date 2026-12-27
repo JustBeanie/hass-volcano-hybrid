@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **After a restart with the vaporizer out of range, the integration loads**
+  instead of leaving every entity unavailable until the device is seen (#121).
+  Link health says *Not in range*, Auto-connect can be changed, and the device
+  connects within a second of being heard. The startup options are applied
+  then.
+- A device that goes away while Home Assistant is connecting to it is reported
+  as out of range, not as refusing the connection (#113).
+- A link that drops in the middle of a poll no longer holds up commands while
+  the poll tries to reconnect (#47).
+- One Bluetooth subscription failing no longer stops the others (#141).
+
 - Several commands in a row no longer poll the device once each. The first
   still refreshes straight away; the rest share one refresh when the 10 second
   cooldown ends (#124).
@@ -21,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changing one did nothing.
 - A Volcano or Crafty setting that the device accepts but does not apply now
   fails with an error, instead of the action reporting success (#137).
+
+### Changed
+
+- Less Bluetooth traffic: characteristics the device doesn't have are no
+  longer asked for on every poll (#56), and a reconnect no longer adds a second
+  poll to one that is already running (#46).
+- Signal strength and the fixed facts (mains voltage, color) stay available
+  while the device is out of range. Signal strength is unknown when nothing
+  hears the device (#121).
 
 ## [4.4.3] - 2026-12-07
 

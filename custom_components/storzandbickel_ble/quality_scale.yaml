@@ -72,8 +72,10 @@ rules:
   test-before-setup:
     status: done
     comment: |
-      async_setup_entry raises ConfigEntryNotReady when the device is not
-      advertising or will not connect.
+      async_setup_entry raises ConfigEntryNotReady when a device that is in
+      range will not connect or answer. One that is out of range, unplugged or
+      asleep loads as not_visible and connects when it is next heard, because
+      for these devices that is the normal state between sessions.
   unique-config-entry:
     status: done
     comment: Keyed on format_mac(address), with _abort_if_unique_id_configured.
@@ -118,7 +120,7 @@ rules:
     status: done
     comment: |
       Zero on every platform. The coordinator owns all reads and writes are
-      already serialized by the single GATT lock in volcano.py.
+      already serialized by the single GATT lock in ble_device.py.
   reauthentication-flow:
     status: exempt
     comment: The device has no authentication.

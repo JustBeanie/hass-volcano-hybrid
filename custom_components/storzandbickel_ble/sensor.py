@@ -57,12 +57,11 @@ class StorzBickelSensorEntityDescription(
     """Describes a sensor."""
 
     value_fn: Callable[[Any], StateType]
-    # Available whenever the last poll succeeded, link or no link. Only for a
-    # value that cannot change while Home Assistant is not connected -- a
-    # fixed hardware fact, or one that does not come over the link at all
-    # (RSSI is heard in advertisements). With auto-connect off a poll
-    # succeeds without a link, and anything else would show the last value
-    # read while the Storz & Bickel app may be changing it.
+    # Always available, link or no link, and unknown until it has been read.
+    # Only for a value that cannot change while Home Assistant is not
+    # connected -- a fixed hardware fact, or one that does not come over the
+    # link at all (RSSI is heard in advertisements). Anything else would show
+    # the last value read while the Storz & Bickel app may be changing it.
     known_without_link: bool = False
     attributes_fn: Callable[[Any], dict[str, Any]] | None = None
 
@@ -395,11 +394,7 @@ class StorzBickelSensor(StorzBickelDescribedEntity, SensorEntity):
     @property
     def available(self) -> bool:
         """Return whether the sensor has a meaningful value."""
-        if self.entity_description.known_without_link:
-            return (
-                self.coordinator.last_update_success or self.coordinator.data.connected
-            )
-        return super().available
+        return self.entity_description.known_without_link or super().available
 
     @property
     def native_value(self) -> StateType:

@@ -253,8 +253,7 @@ class QvapDevice(StorzBickelDevice):
 
     async def async_update(self) -> QvapState:
         """Refresh and return the device state."""
-        async with self._lock:
-            await self._ensure_client()
+        async with self._link():
             if not self._static_info_read:
                 self._apply_firmware(await self._command(_frame(CMD_FIRMWARE)))
                 self._apply_serial(await self._command(_frame(CMD_SERIAL)))
@@ -270,7 +269,6 @@ class QvapDevice(StorzBickelDevice):
             ):
                 self._apply_usage(await self._command(_frame(CMD_USAGE)))
                 self._usage_read_at = time.monotonic()
-            self._state.connected = True
             return self._state
 
     # -- commands ----------------------------------------------------------
@@ -282,7 +280,7 @@ class QvapDevice(StorzBickelDevice):
                 "The device is in its bootloader and cannot be controlled",
                 ConnectionFailure.WRITE_FAILED,
             )
-        async with self._lock:
+        async with self._link():
             self._apply_status(await self._command(frame))
 
     async def async_turn_heater_on(self) -> None:
@@ -350,7 +348,7 @@ class QvapDevice(StorzBickelDevice):
         """Write one field of the brightness / vibration / timeout frame."""
         frame = _frame(CMD_DISPLAY, DISPLAY_FRAME_LENGTH)
         frame[1], frame[index] = mask, value
-        async with self._lock:
+        async with self._link():
             self._apply_display(await self._command(frame))
 
     async def async_set_brightness(self, level: int) -> None:
@@ -369,7 +367,7 @@ class QvapDevice(StorzBickelDevice):
         """Make the device signal so it can be found."""
         frame = _frame(CMD_FIND)
         frame[1] = 0x01
-        async with self._lock:
+        async with self._link():
             await self._command(frame)
 
 

@@ -130,8 +130,9 @@ and the reason, then notes the new test version under `### Development`:
   `BLEDevice` and returns the family's state dataclass, which is what makes
   it testable without a running Home Assistant.
 - **All GATT traffic goes through the single lock in `ble_device.py`, acquired at
-  exactly one level.** The public coroutines take it; the private `_read` and
-  `_write` helpers assume it is already held. `asyncio.Lock` is not reentrant,
+  exactly one level.** The public coroutines take it with `_link()`, which also
+  connects if there is no link; the private `_read` and `_write` helpers assume
+  it is already held and never connect. `asyncio.Lock` is not reentrant,
   and re-entering it is what deadlocked the pre-2.0 implementation.
 - Background work goes through `ConfigEntry.async_create_task`, so the entry
   owns it and waits for it on unload. A bare `asyncio.create_task` can be

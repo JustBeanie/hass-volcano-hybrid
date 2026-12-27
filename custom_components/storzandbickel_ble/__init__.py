@@ -16,7 +16,7 @@ from homeassistant.components.bluetooth import (
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_ADDRESS, Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.typing import ConfigType
 
@@ -57,12 +57,12 @@ PLATFORMS: list[Platform] = [
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Watch for a device coming back while an entry is stuck retrying setup.
 
-    Setup needs the vaporizer to be reachable, so unplugging it and plugging it
-    back in around a restart leaves the entry in ``SETUP_RETRY`` waiting out an
-    exponential backoff -- observed at 29 minutes on a real instance. Nothing
-    else notices the device return: the per-entry advertisement callback below
-    is torn down along with the failed setup, so the watcher has to live at
-    component scope, above any individual entry.
+    An entry sets up without its vaporizer in range, but one that is in range
+    and fails its first poll leaves the entry in ``SETUP_RETRY``, waiting out
+    an exponential backoff -- observed at 29 minutes on a real instance.
+    Nothing else notices the device return: the per-entry advertisement
+    callback below is torn down along with the failed setup, so the watcher
+    has to live at component scope, above any individual entry.
     """
 
     @callback
@@ -110,15 +110,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: StorzBickelConfigEntry) 
     device = create_device(family, address)
 
     ble_device = async_ble_device_from_address(hass, address, connectable=True)
-    # With auto-connect off nobody expects a link, and a portable that is
-    # asleep is doing what it should, so neither holds setup back.
-    expects_link = entry.options.get(CONF_AUTO_CONNECT, True) and not device.sleeps
-    if ble_device is None and expects_link:
-        raise ConfigEntryNotReady(
-            translation_domain=DOMAIN,
-            translation_key="not_in_range",
-            translation_placeholders={"address": address},
-        )
     device.set_ble_device(ble_device)
 
     # The first refresh below connects through _ensure_client, so connecting
@@ -130,8 +121,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: StorzBickelConfigEntry) 
     # a setup that then failed would otherwise stay up with no owner, holding
     # the only connection the device allows.
     entry.async_on_unload(coordinator.async_shutdown_device)
-    if device.sleeps:
-        # Set up with whatever is known; the device connects when it wakes.
+    if device.sleeps or ble_device is None:
+        # Unplugged, out of range or asleep: set up with whatever is known.
+        # The advertisement callback below connects once it is heard.
+        # Retrying setup instead left every entity unavailable meanwhile,
+        # the ones that say why included.
         coordinator.data = device.state
         await coordinator.async_refresh()
     else:
@@ -152,8 +146,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: StorzBickelConfigEntry) 
     coordinator.reload_options = _reload_relevant(entry)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
-    # Applied once per entry setup rather than per BLE reconnect: a dropped
-    # link used to silently restart the fan and reset the target temperature.
+    if device.connected or not coordinator.auto_connect:
+        await _async_apply_startup_options(entry, coordinator)
+    else:
+        _async_apply_on_first_link(hass, entry, coordinator)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # After the platforms: the repairs look the sensors up in the registry.
+    async_setup_deprecations(hass, entry)
+    return True
+
+
+async def _async_apply_startup_options(
+    entry: StorzBickelConfigEntry, coordinator: StorzBickelCoordinator
+) -> None:
+    """Start the fan and set the temperature, where the options ask for it.
+
+    Applied once per entry setup rather than per BLE reconnect: a dropped
+    link used to silently restart the fan and reset the target temperature.
+    """
     try:
         if entry.options.get(CONF_FAN_ON_CONNECT):
             await coordinator.async_turn_fan_on()
@@ -162,15 +173,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: StorzBickelConfigEntry) 
     except HomeAssistantError as err:
         # A convenience, not a condition of setup. Letting this through fails
         # the entry for good -- Home Assistant does not retry it -- over a
-        # write that did not land, or a portable that is simply asleep.
+        # write that did not land.
         _LOGGER.warning(
             "Could not apply the startup options to %s: %s", entry.title, err
         )
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # After the platforms: the repairs look the sensors up in the registry.
-    async_setup_deprecations(hass, entry)
-    return True
+
+@callback
+def _async_apply_on_first_link(
+    hass: HomeAssistant,
+    entry: StorzBickelConfigEntry,
+    coordinator: StorzBickelCoordinator,
+) -> None:
+    """Apply the startup options once a device that was away is connected."""
+
+    @callback
+    def _async_check() -> None:
+        # Not on a push that arrives while the first poll is still running.
+        if not (coordinator.device.connected and coordinator.last_update_success):
+            return
+        stop()
+        entry.async_create_task(hass, _async_apply_startup_options(entry, coordinator))
+
+    stop = coordinator.async_add_listener(_async_check)
+    entry.async_on_unload(stop)
 
 
 def _reload_relevant(entry: StorzBickelConfigEntry) -> dict[str, Any]:

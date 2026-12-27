@@ -33,6 +33,7 @@ from .conftest import (
     FORMATTED_MAC,
     FakeBleakClient,
     make_service_info,
+    out_of_range,
 )
 
 
@@ -83,20 +84,86 @@ async def test_bluetooth_callback_matches_the_manager_signature(
     assert config_entry.runtime_data.device._ble_device is service_info.device
 
 
-async def test_setup_retries_when_out_of_range(
-    hass: HomeAssistant, mock_bluetooth: AsyncMock, config_entry: MockConfigEntry
+async def test_setup_out_of_range_loads_and_connects_when_heard(
+    hass: HomeAssistant,
+    mock_bluetooth: AsyncMock,
+    config_entry: MockConfigEntry,
+    bluetooth_callbacks: list[Callable[..., None]],
 ) -> None:
-    """An unreachable device leaves the entry in setup_retry, not loaded."""
-    config_entry.add_to_hass(hass)
+    """Out of range at startup is the same quiet state as an unplug later.
 
-    with patch(
-        "custom_components.storzandbickel_ble.async_ble_device_from_address",
-        return_value=None,
-    ):
-        assert not await hass.config_entries.async_setup(config_entry.entry_id)
+    Setup used to be retried until the device was seen, and every entity was
+    unavailable for as long as that took: four days on a real install.
+    """
+    config_entry.add_to_hass(hass)
+    with out_of_range():
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
 
-    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+        assert config_entry.state is ConfigEntryState.LOADED
+        assert hass.states.get("sensor.s_b_volcano_h_link_health").state == (
+            "not_visible"
+        )
+        assert hass.states.get("binary_sensor.s_b_volcano_h_connection").state == "off"
+        assert hass.states.get("switch.s_b_volcano_h_auto_connect").state == "on"
+        assert hass.states.get("climate.s_b_volcano_h").state == "unavailable"
+
+    bluetooth_callbacks[-1](make_service_info(), BluetoothChange.ADVERTISEMENT)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("sensor.s_b_volcano_h_link_health").state == "connected"
+    assert hass.states.get("climate.s_b_volcano_h").state == "off"
+
+
+async def test_auto_connect_can_go_off_before_the_device_is_seen(
+    hass: HomeAssistant,
+    mock_bluetooth: AsyncMock,
+    config_entry: MockConfigEntry,
+    bluetooth_callbacks: list[Callable[..., None]],
+    mock_establish_connection: AsyncMock,
+) -> None:
+    """The switch for leaving a device alone works while it is away."""
+    config_entry.add_to_hass(hass)
+    with out_of_range():
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        await config_entry.runtime_data.async_set_auto_connect(False)
+
+    bluetooth_callbacks[-1](make_service_info(), BluetoothChange.ADVERTISEMENT)
+    await hass.async_block_till_done()
+
+    mock_establish_connection.assert_not_called()
+
+
+async def test_startup_options_wait_for_a_device_that_was_away(
+    hass: HomeAssistant,
+    mock_bluetooth: AsyncMock,
+    config_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """They are applied once, on the first link, and not on the next one."""
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        config_entry, options={CONF_FAN_ON_CONNECT: True, CONF_INITIAL_TEMP: 180}
+    )
+    with out_of_range():
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+    coordinator = config_entry.runtime_data
+    # A push during the first poll, before it has succeeded, is too early.
+    coordinator.async_update_listeners()
+    assert fake_client.writes == []
+    assert "Could not apply the startup options" not in caplog.text
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert [uuid for uuid, _ in fake_client.writes] == [CHAR_FAN_ON, CHAR_TARGET_TEMP]
+
+    coordinator.device._handle_disconnect(fake_client)
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(fake_client.writes) == 2
 
 
 async def test_setup_retries_when_connection_fails(
@@ -127,16 +194,16 @@ async def test_an_advertisement_rescues_an_entry_stuck_in_setup_retry(
 ) -> None:
     """Hearing the device again reloads the entry instead of waiting out backoff.
 
-    Setup needs the vaporizer reachable, so unplugging it around a restart parks
-    the entry in SETUP_RETRY behind an exponential backoff -- 29 minutes on a
-    real instance. The component-scope watcher has to do this because the
-    per-entry callback is torn down along with the failed setup.
+    One that is in range and fails its first poll parks the entry in SETUP_RETRY
+    behind an exponential backoff -- 29 minutes on a real instance. The
+    component-scope watcher has to do this because the per-entry callback is
+    torn down along with the failed setup.
     """
     config_entry.add_to_hass(hass)
 
     with patch(
-        "custom_components.storzandbickel_ble.async_ble_device_from_address",
-        return_value=None,
+        "custom_components.storzandbickel_ble.volcano.VolcanoHybrid.async_update",
+        side_effect=DeviceConnectionError("nope", ConnectionFailure.CONNECT_FAILED),
     ):
         assert not await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
@@ -161,8 +228,8 @@ async def test_an_advertisement_for_another_device_is_ignored(
     config_entry.add_to_hass(hass)
 
     with patch(
-        "custom_components.storzandbickel_ble.async_ble_device_from_address",
-        return_value=None,
+        "custom_components.storzandbickel_ble.volcano.VolcanoHybrid.async_update",
+        side_effect=DeviceConnectionError("nope", ConnectionFailure.CONNECT_FAILED),
     ):
         assert not await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
