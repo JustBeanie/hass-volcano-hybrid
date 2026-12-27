@@ -22,11 +22,13 @@ OURS: Final = re.compile(
     r"custom_components[/.]storzandbickel_ble|'storzandbickel_ble'"
 )
 # Names, not reports: pytest node IDs, snake_case identifiers such as
-# deprecated_sensor_used, and the deprecation module as a file or logger.
+# deprecated_sensor_used, and the deprecation module as a file or logger. Also
+# what migration.py says about the integration's own upgrade path.
 NAMES: Final = re.compile(
     r"\S+::\S+"
     r"|\b\w*(?:_deprecat|deprecat[a-z]*_)\w*"
-    r"|\bdeprecation\.py\b|\.deprecation\b|\bdeprecation(?=:)",
+    r"|\bdeprecation\.py\b|\.deprecation\b|\bdeprecation(?=:)"
+    r"|This upgrade path is deprecated",
     re.IGNORECASE,
 )
 # pytest's own result lines. A parametrized ID can hold any text, spaces too,

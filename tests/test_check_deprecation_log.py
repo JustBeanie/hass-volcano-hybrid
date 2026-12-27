@@ -52,6 +52,9 @@ def test_a_report_about_the_integration_counts(script: ModuleType, line: str) ->
         # The integration's own names.
         "WARNING  custom_components.storzandbickel_ble.deprecation:deprecation.py:9"
         " Could not read an automation",
+        "WARNING  custom_components.storzandbickel_ble.migration:migration.py:143 "
+        "Importing 1 entries from before 4.0. This upgrade path is deprecated and "
+        "is removed in the next major release",
         "tests/test_deprecation.py::test_x[custom_components.storzandbickel_ble] ",
         "tests/test_deprecation.py::test_a_deprecated_sensor PASSED",
         "custom_components.storzandbickel_ble issue deprecated_sensor_used_abc",
