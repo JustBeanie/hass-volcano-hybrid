@@ -28,6 +28,7 @@ const ROLES = {
   battery: ["sensor", "battery"],
   find: ["button", "find"],
   autoOffTime: ["number", "auto_off_time"],
+  autoOffAt: ["sensor", "auto_off_at"],
   autoOffCountdown: ["sensor", "auto_off_countdown"],
 };
 
@@ -78,8 +79,60 @@ export function resolveDevice(hass, deviceId) {
   return resolved.climate ? resolved : undefined;
 }
 
+/**
+ * `resolveDevice` that remembers its last answer.
+ *
+ * Finding the entities means going through every entity in Home Assistant,
+ * and a card is handed a new `hass` on every state change in the house. The
+ * registry in it, `hass.entities`, stays the same object until an entity is
+ * added, renamed or removed, so only a different object or another device is
+ * worth a new search. Each element keeps a resolver of its own.
+ */
+export function deviceResolver() {
+  let entities;
+  let device;
+  let resolved;
+  return (hass, deviceId) => {
+    if (hass?.entities !== entities || deviceId !== device) {
+      entities = hass?.entities;
+      device = deviceId;
+      resolved = resolveDevice(hass, deviceId);
+    }
+    return resolved;
+  };
+}
+
 const stateOf = (hass, entityId) =>
   entityId ? hass.states?.[entityId] : undefined;
+
+/**
+ * Tells whether anything an element draws from may have changed since the
+ * last time it asked: the entities themselves, their states, the texts or
+ * the temperature unit. A new language or number format gives `hass` new
+ * functions, so those stand for it.
+ *
+ * It keeps the state objects and not the old `hass`: newer versions of Home
+ * Assistant look `hass.states` up when it is read, so an old `hass` can hold
+ * the new states.
+ */
+export function changeDetector() {
+  let seen = [];
+  return (hass, resolved) => {
+    const now = [
+      resolved,
+      hass.localize,
+      hass.formatEntityState,
+      hass.formatEntityAttributeValue,
+      temperatureUnit(hass),
+      ...Object.values(resolved ?? {}).map((id) => stateOf(hass, id)),
+    ];
+    const changed =
+      now.length !== seen.length ||
+      now.some((value, index) => value !== seen[index]);
+    seen = now;
+    return changed;
+  };
+}
 
 const known = (stateObj) =>
   stateObj && stateObj.state !== "unavailable" && stateObj.state !== "unknown";
@@ -91,8 +144,9 @@ const entityName = (hass, domain, key, fallback) =>
 /**
  * How long until the device switches its heater off by itself, while it heats.
  *
- * A portable reports the time left, and that is used as it stands. The
- * Volcano Hybrid reports only the delay it is set to, so the time left is
+ * A portable has a sensor for the time it switches off, and the time left is
+ * counted down to that. Without it, the seconds left that the portable
+ * reports are used as they stand. The Volcano Hybrid reports only the delay it is set to, so the time left is
  * worked out from when the heater was turned on and marked `estimated`. The
  * device's own timer may restart when it is used, so the real switch-off is
  * at or after the estimate, not before -- unless Home Assistant restarted
@@ -103,6 +157,16 @@ const entityName = (hass, domain, key, fallback) =>
 export function autoOff(hass, resolved, now = Date.now()) {
   const climate = stateOf(hass, resolved.climate);
   if (!known(climate) || climate.state !== "heat") return undefined;
+
+  const at = stateOf(hass, resolved.autoOffAt);
+  const end = known(at) ? Date.parse(at.state) : NaN;
+  if (Number.isFinite(end)) {
+    return {
+      entity: resolved.autoOffAt,
+      seconds: Math.max(0, (end - now) / 1000),
+      estimated: false,
+    };
+  }
 
   const countdown = stateOf(hass, resolved.autoOffCountdown);
   const left = known(countdown) ? Number.parseFloat(countdown.state) : NaN;
@@ -359,6 +423,25 @@ export function progress(current, target, min) {
   if (current === undefined || target === undefined) return undefined;
   if (target <= min) return current >= target ? 1 : 0;
   return Math.min(1, Math.max(0, (current - min) / (target - min)));
+}
+
+/** The whole degrees a temperature is shown as. */
+export const shownDegrees = (value) =>
+  value === undefined ? undefined : Math.round(value);
+
+/** The whole percent the bar is filled to, empty when that is unknown. */
+export const shownPercent = (fraction) => Math.round((fraction ?? 0) * 100);
+
+/**
+ * A key that differs only when the card would look different, so that a tenth
+ * of a degree nobody can see does not redraw it.
+ */
+export function modelKey(model) {
+  return JSON.stringify({
+    ...model,
+    current: shownDegrees(model.current),
+    progress: shownPercent(model.progress),
+  });
 }
 
 /**

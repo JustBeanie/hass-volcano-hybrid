@@ -8,11 +8,14 @@ import {
   autoOff,
   autoOffLabel,
   cardModel,
+  changeDetector,
   chosenList,
   deviceDegree,
   deviceOf,
+  deviceResolver,
   devices,
   entitySuggestion,
+  modelKey,
   presetLists,
   presets,
   progress,
@@ -517,6 +520,49 @@ test("a portable's own countdown is used as it stands", () => {
   );
 });
 
+/** A heating Crafty with both auto-off sensors, `at` being the newer one. */
+function heatingCrafty(at) {
+  return hassOf(
+    [
+      entry("climate.crafty", "dev1"),
+      entry("sensor.crafty_auto_off_countdown", "dev1", "auto_off_countdown"),
+      entry("sensor.crafty_auto_off_at", "dev1", "auto_off_at"),
+    ],
+    [
+      state("climate.crafty", "heat", { hvac_action: "heating" }),
+      state("sensor.crafty_auto_off_countdown", "95"),
+      ...(at === undefined ? [] : [state("sensor.crafty_auto_off_at", at)]),
+    ]
+  );
+}
+
+test("a portable's switch-off time is preferred, and counted down to", () => {
+  const hass = heatingCrafty("2026-11-17T12:04:00+00:00");
+  const resolved = resolveDevice(hass, "dev1");
+  assert.deepEqual(autoOff(hass, resolved, NOW), {
+    entity: "sensor.crafty_auto_off_at",
+    seconds: 240,
+    estimated: false,
+  });
+  // The state stays the same while the time left goes down, to zero at most.
+  assert.equal(autoOff(hass, resolved, NOW + 60_000).seconds, 180);
+  assert.equal(autoOff(hass, resolved, NOW + 3600_000).seconds, 0);
+  // The heater being off still means there is nothing to show.
+  hass.states["climate.crafty"].state = "off";
+  assert.equal(autoOff(hass, resolved, NOW), undefined);
+});
+
+test("without a usable switch-off time the countdown is used", () => {
+  for (const at of [undefined, "unknown", "unavailable", "soon", ""]) {
+    const hass = heatingCrafty(at);
+    assert.deepEqual(autoOff(hass, resolveDevice(hass, "dev1"), NOW), {
+      entity: "sensor.crafty_auto_off_countdown",
+      seconds: 95,
+      estimated: false,
+    });
+  }
+});
+
 test("the auto-off label is in whole minutes, rounded up", () => {
   const label = (seconds, estimated = false) => autoOffLabel({ seconds, estimated });
   assert.equal(label(0), "Auto-off due");
@@ -611,4 +657,129 @@ test("hide_presets, the editor's switch, hides presets too", () => {
   // Switched back off, the lists come back.
   const shown = cardModel(hass, resolved, { ...LISTS, hide_presets: false });
   assert.ok(shown.presets.length > 0);
+});
+
+// -- finding and redrawing only when needed ---------------------------------
+
+/** The same `hass` with its registry counting how often it is gone through. */
+function counted(hass) {
+  const count = { scans: 0 };
+  hass.entities = new Proxy(hass.entities, {
+    ownKeys(target) {
+      count.scans += 1;
+      return Reflect.ownKeys(target);
+    },
+  });
+  return count;
+}
+
+test("the registry is searched once while it stays the same", () => {
+  const hass = volcano();
+  const count = counted(hass);
+  const resolve = deviceResolver();
+  const first = resolve(hass, "dev1");
+  assert.equal(first.climate, "climate.s_b_volcano_h");
+  // What Home Assistant hands over on a state change: a new `hass` and new
+  // states, with the same registry.
+  assert.equal(resolve({ ...hass, states: { ...hass.states } }, "dev1"), first);
+  assert.equal(count.scans, 1);
+  // A device that is not there is not searched for again either.
+  assert.equal(resolve(hass, "gone"), undefined);
+  assert.equal(resolve({ ...hass }, "gone"), undefined);
+  assert.equal(count.scans, 2);
+});
+
+test("a renamed entity, a new device and another device are picked up", () => {
+  const resolve = deviceResolver();
+  assert.equal(resolve({}, "dev1"), undefined);
+  const hass = volcano();
+  assert.equal(resolve(hass, "dev1").ready, "binary_sensor.living_room_ready");
+
+  const { "binary_sensor.living_room_ready": old, ...rest } = hass.entities;
+  const renamed = {
+    ...hass,
+    entities: { ...rest, "binary_sensor.done": { ...old, entity_id: "binary_sensor.done" } },
+  };
+  assert.equal(resolve(renamed, "dev1").ready, "binary_sensor.done");
+
+  assert.equal(resolve(renamed, "dev2"), undefined);
+  const added = {
+    ...renamed,
+    entities: { ...renamed.entities, "climate.crafty": entry("climate.crafty", "dev2") },
+  };
+  assert.deepEqual(resolve(added, "dev2"), { climate: "climate.crafty" });
+  assert.equal(resolve(added, "dev1").climate, "climate.s_b_volcano_h");
+});
+
+test("only the device's own states, the texts and the unit count as a change", () => {
+  const hass = volcano();
+  const resolved = resolveDevice(hass, "dev1");
+  const changed = changeDetector();
+  assert.equal(changed(hass, resolved), true);
+  assert.equal(changed(hass, resolved), false);
+
+  const withState = (from, id) => ({
+    ...from,
+    states: { ...from.states, [id]: state(id, "new") },
+  });
+  let next = withState(hass, "climate.hallway");
+  assert.equal(changed(next, resolved), false);
+  next = withState(next, resolved.ready);
+  assert.equal(changed(next, resolved), true);
+  assert.equal(changed(next, resolved), false);
+
+  // A new language, number format or unit.
+  for (const part of [
+    { localize: () => "" },
+    { formatEntityState: () => "" },
+    { formatEntityAttributeValue: () => "" },
+    { config: { unit_system: { temperature: "°F" } } },
+  ]) {
+    next = { ...next, ...part };
+    assert.equal(changed(next, resolved), true);
+    assert.equal(changed(next, resolved), false);
+  }
+
+  // Another set of entities, and no device at all.
+  assert.equal(changed(next, { ...resolved }), true);
+  assert.equal(changed(next, undefined), true);
+  assert.equal(changed(next, undefined), false);
+});
+
+test("a change is seen in a `hass` whose states are looked up when read", () => {
+  let states = volcano().states;
+  const hass = Object.defineProperty(volcano(), "states", { get: () => states });
+  const resolved = resolveDevice(hass, "dev1");
+  const changed = changeDetector();
+  changed(hass, resolved);
+  states = { ...states, [resolved.ready]: state(resolved.ready, "on") };
+  assert.equal(changed(hass, resolved), true);
+});
+
+test("the key changes only with what is shown", () => {
+  const keyAt = (current, target = 185) => {
+    const hass = volcano({
+      states: [
+        state("climate.s_b_volcano_h", "heat", {
+          hvac_action: "heating",
+          current_temperature: current,
+          temperature: target,
+          min_temp: 40,
+        }),
+      ],
+    });
+    return modelKey(cardModel(hass, resolveDevice(hass, "dev1")));
+  };
+  const keys = new Set();
+  const looks = new Set();
+  for (let tenths = 1000; tenths <= 1850; tenths += 1) {
+    const current = tenths / 10;
+    keys.add(keyAt(current));
+    looks.add(`${Math.round(current)} ${Math.round(((current - 40) / 145) * 100)}`);
+  }
+  assert.equal(keys.size, looks.size);
+  assert.ok(keys.size < 150, `${keys.size} keys`);
+  assert.equal(keyAt(undefined), keyAt(undefined));
+  assert.notEqual(keyAt(100), keyAt(undefined));
+  assert.notEqual(keyAt(100), keyAt(100, 186));
 });

@@ -14,7 +14,9 @@
  * The status row (ready, why it is not connected, battery, find) is also a
  * card feature of its own, for anyone who would rather build on a tile card.
  *
- * What to show is decided in card-logic.js; this file only builds elements.
+ * What to show is decided in card-logic.js; this file only builds elements,
+ * once, and changes them in place from then on. A bar that is replaced cannot
+ * animate, and a button that is replaced while it is pressed loses the click.
  */
 
 // The logic is imported with this file's own `?v=<version>`. A plain
@@ -26,10 +28,14 @@ const {
   DOMAIN,
   STATUS_TYPE,
   cardModel,
+  changeDetector,
   deviceOf,
+  deviceResolver,
   entitySuggestion,
-  resolveDevice,
+  modelKey,
   sameSetting,
+  shownDegrees,
+  shownPercent,
   statusItems,
   statusSupported,
   stepTarget,
@@ -281,18 +287,53 @@ const CARD_STYLE = `
   }
 `;
 
-/** Build an element with properties, attributes and children in one go. */
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
+/** Set properties and attributes on an element, leaving equal ones alone. */
+function patch(node, props) {
   for (const [key, value] of Object.entries(props)) {
     if (value === undefined) continue;
-    if (key === "class") node.className = value;
-    else if (/^(aria-|data-)|^(role|type)$/.test(key)) {
-      node.setAttribute(key, value);
-    } else node[key] = value;
+    if (key === "class") {
+      if (node.className !== value) node.className = value;
+    } else if (/^(aria-|data-)|^(role|type)$/.test(key)) {
+      if (node.getAttribute(key) !== value) node.setAttribute(key, value);
+    } else if (node[key] !== value) node[key] = value;
   }
-  node.append(...children.filter((child) => child !== undefined));
   return node;
+}
+
+/** Build an element with properties, attributes and children in one go. */
+function el(tag, props = {}, ...children) {
+  const node = patch(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+/** Make `nodes` the children of `parent`, not touching any already in place. */
+function place(parent, nodes) {
+  for (const child of [...parent.children]) {
+    if (!nodes.includes(child)) child.remove();
+  }
+  nodes.forEach((node, index) => {
+    const there = parent.children[index];
+    if (there !== node) parent.insertBefore(node, there ?? null);
+  });
+}
+
+/**
+ * Give `row` one button per item, in order. A button stays with its key, so
+ * an item that is added or removed leaves the others, and the keyboard focus
+ * or a press on them, alone. `create` builds one and `update` fills it in.
+ */
+function syncRow(row, items, keyOf, create, update) {
+  const existing = new Map(
+    [...row.children].map((button) => [button.dataset.key, button])
+  );
+  const buttons = items.map((item, index) => {
+    const key = String(keyOf(item, index));
+    const button = existing.get(key) ?? patch(create(), { "data-key": key });
+    update(button, item, index);
+    return button;
+  });
+  place(row, buttons);
 }
 
 // How often an element showing the auto-off countdown redraws by itself. The
@@ -328,11 +369,25 @@ function moreInfo(source, entityId) {
   );
 }
 
-function stateIcon(hass, entityId) {
-  const icon = document.createElement("ha-state-icon");
-  icon.hass = hass;
-  icon.stateObj = hass.states[entityId];
-  return icon;
+// Which button of a status row an item goes in. What the device is doing is
+// one item, whichever of its forms it has at the moment.
+const itemKey = (item) =>
+  ["action", "connection", "ready"].includes(item.kind) ? "status" : item.kind;
+
+/** A button with an entity's icon and a label, filled in by `updateItem`. */
+function itemButton(props, labelProps) {
+  return el(
+    "button",
+    { type: "button", ...props },
+    el("ha-state-icon"),
+    el("span", labelProps)
+  );
+}
+
+function updateItem(button, hass, entityId, label) {
+  const [icon, text] = button.children;
+  patch(icon, { hass, stateObj: hass.states[entityId] });
+  patch(text, { textContent: label });
 }
 
 class StorzBickelCard extends HTMLElement {
@@ -343,6 +398,8 @@ class StorzBickelCard extends HTMLElement {
     style.textContent = CARD_STYLE;
     this._card = document.createElement("ha-card");
     this.shadowRoot.append(style, this._card);
+    this._resolve = deviceResolver();
+    this._changed = changeDetector();
   }
 
   setConfig(config) {
@@ -355,9 +412,15 @@ class StorzBickelCard extends HTMLElement {
     this._update();
   }
 
+  // Set on every state change anywhere in the house, so most of the time there
+  // is nothing to do. A target waiting to be confirmed can also run out of time.
   set hass(hass) {
     this._hass = hass;
-    this._update();
+    if (!this._config) return;
+    const resolved = this._resolve(hass, this._config.device_id);
+    if (this._changed(hass, resolved) || this._pendingTarget !== undefined) {
+      this._update();
+    }
   }
 
   connectedCallback() {
@@ -369,11 +432,10 @@ class StorzBickelCard extends HTMLElement {
     keepTicking(this, false);
   }
 
-  // Redraws only when what is shown has changed: `hass` is set on every
-  // state change anywhere in the house.
+  // Redraws only when what is shown has changed.
   _update() {
     if (!this._hass || !this._config) return;
-    const resolved = resolveDevice(this._hass, this._config.device_id);
+    const resolved = this._resolve(this._hass, this._config.device_id);
     const model = resolved
       ? cardModel(this._hass, resolved, this._config, {
           list: this._chosenList(),
@@ -397,80 +459,61 @@ class StorzBickelCard extends HTMLElement {
         }));
       }
     }
-    const key = JSON.stringify(model);
+    const key = model ? modelKey(model) : this._message();
     if (key === this._key) return;
     this._key = key;
     this._model = model;
     this._render(model);
   }
 
+  /** What is shown when there is no device to draw. */
+  _message() {
+    return (
+      this._hass.localize?.("ui.panel.lovelace.warning.entity_not_found", {
+        entity: this._config.device_id || "Storz & Bickel",
+      }) || "Choose a Storz & Bickel device"
+    );
+  }
+
   _render(model) {
     if (!model) {
       this._card.className = "";
       this._card.replaceChildren(
-        el("div", {
-          class: "message",
-          textContent:
-            this._hass.localize?.(
-              "ui.panel.lovelace.warning.entity_not_found",
-              { entity: this._config.device_id || "Storz & Bickel" }
-            ) || "Choose a Storz & Bickel device",
-        })
+        el("div", { class: "message", textContent: this._message() })
       );
       return;
     }
 
+    this._parts ??= this._build();
+    const parts = this._parts;
     const hass = this._hass;
     const off = !model.available;
-    const tone = TONES[model.status.tone];
-    this._card.className = off ? "unavailable" : "";
+    patch(this._card, { class: off ? "unavailable" : "" });
 
-    const header = el(
-      "button",
-      {
-        class: "header",
-        type: "button",
-        onclick: () => moreInfo(this, model.entity),
-      },
-      stateIcon(hass, model.entity),
-      el("span", { class: "name", textContent: model.name }),
-      el("span", { class: "status", textContent: model.status.label })
-    );
-    header.style.setProperty("--tone", tone);
+    updateItem(parts.header, hass, model.entity, model.name);
+    patch(parts.status, { textContent: model.status.label });
+    parts.header.style.setProperty("--tone", TONES[model.status.tone]);
 
-    const temperature = (value) => [
-      value === undefined ? "–" : String(Math.round(value)),
-      el("span", { class: "unit", textContent: model.unit }),
-    ];
-    const step = (delta, label, text) =>
-      el("button", {
-        class: "step",
-        "data-key": `step${delta}`,
-        type: "button",
-        textContent: text,
-        disabled: off || model.target === undefined,
-        "aria-label": label,
-        onclick: () => this._step(delta),
-      });
-    const readout = el(
-      "div",
-      { class: "readout" },
-      el("div", { class: "current" }, ...temperature(model.current)),
-      el(
-        "div",
-        { class: "target" },
-        step(-1, "Lower target", "−"),
-        el("span", { class: "value" }, ...temperature(model.target)),
-        step(1, "Raise target", "+")
-      )
-    );
+    for (const [part, value] of [
+      [parts.current, model.current],
+      [parts.target, model.target],
+    ]) {
+      patch(part.degrees, { textContent: String(shownDegrees(value) ?? "–") });
+      patch(part.unit, { textContent: model.unit });
+    }
+    for (const step of parts.steps) {
+      patch(step, { disabled: off || model.target === undefined });
+    }
 
-    const fraction = model.progress ?? 0;
-    const fill = el("div");
-    fill.style.width = `${Math.round(fraction * 100)}%`;
+    const percent = shownPercent(model.progress);
+    patch(parts.bar, {
+      "aria-valuenow": String(percent),
+      "aria-label": model.status.label,
+    });
+    parts.fill.style.width = `${percent}%`;
     // Heat color while it is heating, the "reached" color once it is
     // there, and muted when the heater is off and it is only cooling.
-    fill.style.setProperty(
+    parts.fill.style.setProperty(
       "--fill",
       !model.heat.on
         ? "var(--state-inactive-color, var(--disabled-color))"
@@ -478,6 +521,99 @@ class StorzBickelCard extends HTMLElement {
           ? "var(--success-color)"
           : "var(--heat)"
     );
+
+    const toggles = [[parts.heat, model.heat]];
+    if (model.air) toggles.push([parts.air, model.air]);
+    for (const [button, control] of toggles) {
+      patch(button, { disabled: off, "aria-pressed": String(control.on) });
+      patch(button.lastElementChild, { textContent: control.label });
+    }
+    place(
+      parts.buttons,
+      toggles.map(([button]) => button)
+    );
+
+    syncRow(
+      parts.lists,
+      model.lists,
+      (list, index) => index,
+      () => el("button", { class: "list", type: "button", role: "tab" }),
+      (button, list, index) =>
+        patch(button, {
+          "aria-selected": String(list.active),
+          textContent: list.name,
+          onclick: () => this._chooseList(index),
+        })
+    );
+    syncRow(
+      parts.presets,
+      model.presets,
+      (preset) => preset.value,
+      () => el("button", { class: "preset", type: "button" }),
+      (button, preset) =>
+        patch(button, {
+          disabled: off,
+          "aria-pressed": String(preset.active),
+          textContent: `${preset.value}°`,
+          onclick: () => this._setTarget(preset.value, 0),
+        })
+    );
+    syncRow(
+      parts.extras,
+      model.extras,
+      itemKey,
+      () => itemButton({ class: "extra" }),
+      (button, item) => {
+        updateItem(button, hass, item.entity, item.label);
+        button.onclick = () => activate(this, this._hass, item);
+      }
+    );
+
+    // An empty row would still take up a gap, so it is left out.
+    place(this._card, [
+      parts.header,
+      parts.readout,
+      parts.bar,
+      parts.buttons,
+      ...[parts.lists, parts.presets, parts.extras].filter(
+        (row) => row.children.length > 0
+      ),
+    ]);
+  }
+
+  /** The elements every card has, built once and empty until `_render`. */
+  _build() {
+    const header = itemButton(
+      { class: "header", onclick: () => moreInfo(this, this._model.entity) },
+      { class: "name" }
+    );
+    const status = el("span", { class: "status" });
+    header.append(status);
+
+    const temperature = (tag, className) => {
+      const degrees = el("span");
+      const unit = el("span", { class: "unit" });
+      return { node: el(tag, { class: className }, degrees, unit), degrees, unit };
+    };
+    const step = (delta, label, text) =>
+      el("button", {
+        class: "step",
+        type: "button",
+        textContent: text,
+        "aria-label": label,
+        onclick: () => this._step(delta),
+      });
+    const current = temperature("div", "current");
+    const target = temperature("span", "value");
+    const steps = [step(-1, "Lower target", "−"), step(1, "Raise target", "+")];
+    const readout = el(
+      "div",
+      { class: "readout" },
+      current.node,
+      el("div", { class: "target" }, steps[0], target.node, steps[1])
+    );
+
+    const fill = el("div");
     const bar = el(
       "div",
       {
@@ -485,113 +621,47 @@ class StorzBickelCard extends HTMLElement {
         role: "progressbar",
         "aria-valuemin": "0",
         "aria-valuemax": "100",
-        "aria-valuenow": String(Math.round(fraction * 100)),
-        "aria-label": model.status.label,
       },
       fill
     );
 
-    const toggle = (control, toneColor, icon, onclick) => {
+    const toggle = (toneColor, icon, onclick) => {
       const button = el(
         "button",
-        {
-          class: "toggle",
-          "data-key": icon,
-          type: "button",
-          disabled: off,
-          "aria-pressed": String(control.on),
-          onclick,
-        },
+        { class: "toggle", type: "button", onclick },
         el("ha-icon", { icon }),
-        el("span", { textContent: control.label })
+        el("span")
       );
       button.style.setProperty("--tone", toneColor);
       return button;
     };
-    const buttons = el(
-      "div",
-      { class: "buttons" },
-      toggle(model.heat, "var(--heat)", "mdi:fire", () =>
-        this._call("set_hvac_mode", {
-          hvac_mode: model.heat.on ? "off" : "heat",
-        })
-      ),
-      model.air &&
-        toggle(model.air, "var(--air)", "mdi:fan", () =>
-          this._call("set_fan_mode", { fan_mode: model.air.on ? "off" : "on" })
-        )
+    const heat = toggle("var(--heat)", "mdi:fire", () =>
+      this._call("set_hvac_mode", {
+        hvac_mode: this._model.heat.on ? "off" : "heat",
+      })
+    );
+    const air = toggle("var(--air)", "mdi:fan", () =>
+      this._call("set_fan_mode", {
+        fan_mode: this._model.air?.on ? "off" : "on",
+      })
     );
 
-    const rows = [header, readout, bar, buttons];
-
-    if (model.lists.length > 0) {
-      rows.push(
-        el(
-          "div",
-          { class: "lists", role: "tablist" },
-          ...model.lists.map((list, index) =>
-            el("button", {
-              class: "list",
-              "data-key": `list${index}`,
-              type: "button",
-              role: "tab",
-              "aria-selected": String(list.active),
-              textContent: list.name,
-              onclick: () => this._chooseList(index),
-            })
-          )
-        )
-      );
-    }
-
-    if (model.presets.length > 0) {
-      rows.push(
-        el(
-          "div",
-          { class: "presets" },
-          ...model.presets.map((preset) =>
-            el("button", {
-              class: "preset",
-              "data-key": `preset${preset.value}`,
-              type: "button",
-              disabled: off,
-              "aria-pressed": String(preset.active),
-              textContent: `${preset.value}°`,
-              onclick: () => this._setTarget(preset.value, 0),
-            })
-          )
-        )
-      );
-    }
-
-    if (model.extras.length > 0) {
-      rows.push(
-        el(
-          "div",
-          { class: "extras" },
-          ...model.extras.map((item) =>
-            el(
-              "button",
-              {
-                class: "extra",
-                type: "button",
-                onclick: () => activate(this, hass, item),
-              },
-              stateIcon(hass, item.entity),
-              el("span", { textContent: item.label })
-            )
-          )
-        )
-      );
-    }
-
-    // Redrawing replaces the buttons, so put the keyboard focus back on the
-    // one that had it: stepping the target with the keyboard redraws each time.
-    const focused = this.shadowRoot.activeElement?.dataset?.key;
-    this._card.replaceChildren(...rows);
-    if (focused) {
-      this._card.querySelector(`[data-key="${focused}"]`)?.focus();
-    }
+    return {
+      header,
+      status,
+      readout,
+      current,
+      target,
+      steps,
+      bar,
+      fill,
+      buttons: el("div", { class: "buttons" }),
+      heat,
+      air,
+      lists: el("div", { class: "lists", role: "tablist" }),
+      presets: el("div", { class: "presets" }),
+      extras: el("div", { class: "extras" }),
+    };
   }
 
   // The preset list picked on this card is remembered per browser and
@@ -757,6 +827,8 @@ class StorzBickelStatus extends HTMLElement {
     this._row = document.createElement("div");
     this._row.className = "row";
     this.shadowRoot.append(style, this._row);
+    this._resolve = deviceResolver();
+    this._changed = changeDetector();
   }
 
   setConfig(config) {
@@ -768,7 +840,7 @@ class StorzBickelStatus extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    this._update();
+    if (this._changed(hass, this._resolved())) this._update();
   }
 
   set context(context) {
@@ -784,36 +856,39 @@ class StorzBickelStatus extends HTMLElement {
     keepTicking(this, false);
   }
 
+  _resolved() {
+    return this._resolve(
+      this._hass,
+      deviceOf(this._hass, this._context?.entity_id)
+    );
+  }
+
   _update() {
     if (!this._hass || !this._context?.entity_id) return;
-    const deviceId = deviceOf(this._hass, this._context.entity_id);
-    const resolved = resolveDevice(this._hass, deviceId);
+    const resolved = this._resolved();
     const items = resolved ? statusItems(this._hass, resolved) : [];
     keepTicking(this, hasTimer(items));
     const key = JSON.stringify(items);
     if (key === this._key) return;
     this._key = key;
-    this._row.replaceChildren(...items.map((item) => this._item(item)));
+    syncRow(
+      this._row,
+      items,
+      itemKey,
+      () => itemButton({ class: "item" }, { class: "label" }),
+      (button, item) => this._fill(button, item)
+    );
   }
 
-  _item(item) {
-    const button = el(
-      "button",
-      {
-        class: "item",
-        type: "button",
-        title: item.label,
-        onclick: (event) => {
-          // Otherwise the card underneath opens its own dialog as well.
-          event.stopPropagation();
-          activate(this, this._hass, item);
-        },
-      },
-      stateIcon(this._hass, item.entity),
-      el("span", { class: "label", textContent: item.label })
-    );
+  _fill(button, item) {
+    updateItem(button, this._hass, item.entity, item.label);
+    patch(button, { title: item.label });
     button.style.setProperty("--tone", TONES[item.tone]);
-    return button;
+    button.onclick = (event) => {
+      // Otherwise the card underneath opens its own dialog as well.
+      event.stopPropagation();
+      activate(this, this._hass, item);
+    };
   }
 
   static getStubConfig() {
