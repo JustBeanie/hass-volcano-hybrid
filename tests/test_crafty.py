@@ -101,6 +101,7 @@ class FakeCraftyClient(FakeBleakClient):
     ) -> None:
         """Record the write and reflect it back."""
         self.writes.append((uuid, bytes(data)))
+        self.acknowledged.append(response)
         if uuid not in (CHAR_HEAT_ON, CHAR_HEAT_OFF):
             self.reads[uuid] = bytes(data)
 
@@ -209,6 +210,32 @@ async def test_heater_commands(
         (CHAR_HEAT_OFF, b"\x00\x00"),
         (CHAR_HEAT_ON, b"\x00\x00"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("properties", "acknowledged"),
+    [
+        (["write"], True),
+        (["write", "write-without-response"], True),
+        (["write-without-response"], False),
+        (["read"], True),
+    ],
+)
+async def test_a_write_is_acknowledged_where_the_device_can(
+    fake_client: FakeCraftyClient,
+    mock_establish_connection: AsyncMock,
+    properties: list[str],
+    acknowledged: bool,
+) -> None:
+    """Asking for an acknowledgment the device never gives fails the write."""
+    device = _device()
+    await device.async_update()
+    fake_client.properties[CHAR_HEAT_ON] = properties
+
+    await device.async_turn_heater_on()
+
+    assert fake_client.writes == [(CHAR_HEAT_ON, b"\x00\x00")]
+    assert fake_client.acknowledged == [acknowledged]
 
 
 async def test_setting_the_target_rewrites_the_boost(

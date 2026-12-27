@@ -280,6 +280,21 @@ def _serves(client: BleakClientWithServiceCache, uuid: str) -> bool:
         return False
 
 
+def _acknowledges(client: BleakClientWithServiceCache, uuid: str) -> bool:
+    """Return whether to ask the device to acknowledge a write.
+
+    Always, unless the characteristic says it only takes writes without one,
+    where asking would make the write fail. Anything less clear is asked: some
+    devices list their properties wrong.
+    """
+    char = client.services.get_characteristic(uuid)
+    return (
+        char is None
+        or "write" in char.properties
+        or "write-without-response" not in char.properties
+    )
+
+
 def _missing_characteristics(
     client: BleakClientWithServiceCache, required: frozenset[str]
 ) -> list[str]:
@@ -802,7 +817,9 @@ class StorzBickelDevice:
         """Write a characteristic on the current link."""
         client = self._require_client()
         try:
-            await client.write_gatt_char(uuid, data, response=True)
+            await client.write_gatt_char(
+                uuid, data, response=_acknowledges(client, uuid)
+            )
         except (BleakError, TimeoutError) as err:
             raise DeviceConnectionError(
                 f"Write to {uuid} failed: {err}", ConnectionFailure.WRITE_FAILED

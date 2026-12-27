@@ -135,6 +135,9 @@ class FakeBleakClient:
         """Initialize with a characteristic map."""
         self.reads = dict(DEFAULT_READS if reads is None else reads)
         self.writes: list[tuple[str, bytes]] = []
+        # What each write asked for, and characteristics with other properties.
+        self.acknowledged: list[bool] = []
+        self.properties: dict[str, list[str]] = {}
         self.is_connected = True
         self.notify_callbacks: dict[str, object] = {}
         self.caches_cleared = 0
@@ -161,7 +164,11 @@ class FakeBleakClient:
 
     def get_characteristic(self, uuid: str) -> object | None:
         """Resolve a characteristic the way BleakGATTServiceCollection does."""
-        return None if uuid in self.missing else uuid
+        if uuid in self.missing:
+            return None
+        return SimpleNamespace(
+            uuid=uuid, properties=self.properties.get(uuid, ["write", "read"])
+        )
 
     async def read_gatt_char(self, uuid: str) -> bytes:
         """Return the canned value, or fail the way bleak does."""
@@ -178,6 +185,7 @@ class FakeBleakClient:
         if uuid in self.missing:
             raise BleakCharacteristicNotFoundError(uuid)
         self.writes.append((uuid, bytes(data)))
+        self.acknowledged.append(response)
 
         if uuid in (CHAR_TARGET_TEMP, CHAR_BRIGHTNESS, CHAR_AUTO_OFF_SETTING):
             self.reads[uuid] = bytes(data)

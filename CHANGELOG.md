@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   going off a couple of seconds after getting there (#116).
 - **Target reached** fires once per heat-up. It fired again each time the
   device dipped a little and recovered (#116).
+- Commands reach a device that only takes Bluetooth writes without an
+  acknowledgment. Asking for one there makes the write fail. Nothing changes for
+  the Volcano; whether any Crafty needs this isn't known.
 - Crafty: **Error** also shows problems reported in the system and battery
   status, on firmware V02.51 or newer (#51).
 
