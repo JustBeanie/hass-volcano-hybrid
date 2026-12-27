@@ -641,16 +641,20 @@ past a step that did not happen.
 
 ## Troubleshooting
 
+The [Bluetooth troubleshooting guide](https://justbeanie.github.io/hass-volcano-hybrid/troubleshooting/)
+covers a sleeping portable, the phone app holding the connection, range, and a
+vaporizer that stops responding.
+
 **The device is never discovered.** Confirm the vaporizer is powered on and that
 the phone app is disconnected. Check
 **Settings → Devices & services → Bluetooth → ⋯ → Advertisement monitor** and
 look for a device named `S&B VOLCANO H`. If nothing shows there, the problem is
 Bluetooth reception, not this integration.
 
-**The entry keeps retrying setup.** Home Assistant will not set the integration
-up until it can actually reach the device, by design. Check the log for
-`is not visible to any Bluetooth adapter or proxy` (reception) versus
-`Could not connect` (something else holds the connection).
+**The entry keeps retrying setup.** The vaporizer is in range but the connection
+fails. Check the log for `Could not connect`. A vaporizer that is out of range
+does not hold setup back: the entry loads and **Link health** shows
+**Not in range**.
 
 **Connection drops when you walk away.** If the only adapter is on the Home
 Assistant host, range is whatever that host can hear. Adding an ESPHome

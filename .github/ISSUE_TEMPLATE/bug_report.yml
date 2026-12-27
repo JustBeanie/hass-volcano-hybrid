@@ -9,6 +9,8 @@ body:
 
         - The device accepts **one** Bluetooth connection at a time. If the Storz & Bickel app is connected, Home Assistant cannot be.
         - The device should appear under **Settings → Devices & services → Bluetooth → ⋮ → Advertisement monitor**. If it does not, the problem is Bluetooth reception rather than this integration.
+
+        The [troubleshooting guide](https://justbeanie.github.io/hass-volcano-hybrid/troubleshooting/) covers both, and what to attach.
   - type: textarea
     id: what-happened
     attributes:
