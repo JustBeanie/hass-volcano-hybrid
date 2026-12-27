@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Generator
+import contextlib
 from datetime import timedelta
 from pathlib import Path
 import shutil
+from unittest.mock import AsyncMock, patch
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -23,6 +25,10 @@ from pytest_homeassistant.common import (
     async_mock_service,
 )
 
+from custom_components.storzandbickel_ble.ble_device import (
+    ConnectionFailure,
+    DeviceConnectionError,
+)
 from custom_components.storzandbickel_ble.const import (
     DOMAIN,
     EVENT_DEVICE,
@@ -39,6 +45,7 @@ from custom_components.storzandbickel_ble.volcano import (
     CHAR_TARGET_TEMP,
     MASK_HEATER,
     MASK_TARGET_REACHED,
+    VolcanoHybrid,
 )
 
 from .conftest import FORMATTED_MAC, FakeBleakClient
@@ -46,6 +53,7 @@ from .conftest import FORMATTED_MAC, FakeBleakClient
 BLUEPRINTS = Path(__file__).parent.parent / "blueprints"
 SCRIPTS = sorted((BLUEPRINTS / "script" / DOMAIN).glob("*.yaml"))
 AUTOMATIONS = sorted((BLUEPRINTS / "automation" / DOMAIN).glob("*.yaml"))
+GONE = DeviceConnectionError("gone", ConnectionFailure.CONNECT_FAILED)
 CLIMATE = "climate.s_b_volcano_h"
 
 
@@ -79,10 +87,13 @@ async def _script(hass: HomeAssistant, name: str, **inputs: object) -> str:
 
 
 async def _settle(hass: HomeAssistant) -> None:
-    """Let a running script get as far as its next wait."""
-    for _ in range(5):
-        await hass.async_block_till_done()
-        await asyncio.sleep(0)
+    """Let a running script get as far as its next wait.
+
+    Not with ``async_block_till_done``: Home Assistant tracks an action a
+    script runs, so that would wait for the heat-up itself.
+    """
+    for _ in range(100):
+        await asyncio.sleep(0.001)
 
 
 async def _start(hass: HomeAssistant, entity_id: str) -> asyncio.Task[None]:
@@ -194,7 +205,10 @@ async def test_a_stale_reached_signal_does_not_start_the_air(
     await hass.services.async_call(
         "script", "turn_off", {"entity_id": entity_id}, blocking=True
     )
-    await run
+    with contextlib.suppress(asyncio.CancelledError):
+        await run
+    # The wait went with the script.
+    assert not loaded_entry.runtime_data._heat_waits
 
 
 async def test_a_heat_up_that_times_out_turns_everything_off(
@@ -258,3 +272,88 @@ async def test_when_ready_runs_the_chosen_actions(
 
     assert len(calls) == 1
     assert calls[0].data["at"] == 190.0
+
+
+async def test_a_bag_session_waits_before_every_bag(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """The second bag uses the target and heater as they are by then."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1850).to_bytes(4, "little")
+    fake_client.reads[CHAR_STATUS_REGISTER] = (
+        MASK_HEATER | MASK_TARGET_REACHED
+    ).to_bytes(2, "little")
+    entity_id = await _script(
+        hass, "bag_session", bags=2, fill_seconds=5, pause_seconds=10
+    )
+    run = await _start(hass, entity_id)
+    assert _written(fake_client).count(CHAR_FAN_ON) == 1
+    await _pass(hass, 6)
+
+    # Switched off by hand during the pause, well after the last command.
+    loaded_entry.runtime_data.device._optimistic.clear()
+    fake_client.reads[CHAR_STATUS_REGISTER] = bytes(2)
+    await loaded_entry.runtime_data.async_refresh()
+    await _pass(hass, 11)
+    await run
+
+    assert _written(fake_client).count(CHAR_FAN_ON) == 1
+    assert _written(fake_client).count(CHAR_HEAT_ON) == 1
+    assert hass.states.get(entity_id).state == "off"
+
+
+async def test_temperature_steps_visits_each(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """One bag at each temperature, then the heat goes off."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1900).to_bytes(4, "little")
+    fake_client.reads[CHAR_STATUS_REGISTER] = (
+        MASK_HEATER | MASK_TARGET_REACHED
+    ).to_bytes(2, "little")
+    entity_id = await _script(
+        hass,
+        "temperature_steps",
+        start_temperature=180,
+        end_temperature=190,
+        fill_seconds=5,
+        pause_seconds=10,
+    )
+    run = await _start(hass, entity_id)
+    await _pass(hass, 6)
+    await _pass(hass, 11)
+    await _pass(hass, 6)
+    await run
+
+    targets = [value for uuid, value in fake_client.writes if uuid == CHAR_TARGET_TEMP]
+    assert targets == [(n * 10).to_bytes(4, "little") for n in (180, 190)]
+    assert _written(fake_client).count(CHAR_FAN_ON) == 2
+    assert _written(fake_client)[-1] == CHAR_HEAT_OFF
+
+
+async def test_a_vaporizer_lost_during_the_pause_stops_the_session(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An action that fails outright still ends in the script's own error."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1850).to_bytes(4, "little")
+    fake_client.reads[CHAR_STATUS_REGISTER] = (
+        MASK_HEATER | MASK_TARGET_REACHED
+    ).to_bytes(2, "little")
+    entity_id = await _script(
+        hass, "bag_session", bags=2, fill_seconds=5, pause_seconds=10
+    )
+    run = await _start(hass, entity_id)
+    await _pass(hass, 6)
+
+    with patch.object(
+        VolcanoHybrid,
+        "async_update",
+        AsyncMock(side_effect=GONE),
+    ):
+        await loaded_entry.runtime_data.async_refresh()
+        assert hass.states.get(CLIMATE).state == "unavailable"
+        await _pass(hass, 11)
+        await run
+
+    assert "did not reach its temperature" in caplog.text

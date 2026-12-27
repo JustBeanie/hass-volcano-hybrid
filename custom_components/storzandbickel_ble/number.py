@@ -66,7 +66,7 @@ NUMBERS: tuple[StorzBickelNumberEntityDescription, ...] = (
         native_max_value=MAX_TEMP,
         native_step=TEMP_STEP,
         value_fn=lambda state: state.target_temperature,
-        set_fn=lambda coordinator, value: coordinator.async_set_temperature(value),
+        set_fn=lambda coordinator, value: coordinator.async_adjust_temperature(value),
     ),
     StorzBickelNumberEntityDescription(
         key="auto_off_time",

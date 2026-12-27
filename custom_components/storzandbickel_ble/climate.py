@@ -106,7 +106,7 @@ class StorzBickelClimate(StorzBickelEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set a new target temperature."""
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            await self.coordinator.async_set_temperature(temperature)
+            await self.coordinator.async_adjust_temperature(temperature)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Turn the heater on or off."""

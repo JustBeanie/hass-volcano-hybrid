@@ -43,6 +43,12 @@ DEFAULT_DELAYED_RECONNECT_DELAY = 11.0
 # from a script is not cut off between steps.
 ON_DEMAND_GRACE = timedelta(seconds=60)
 
+# How long a wait for the target puts up with the heater reading off, or with a
+# lost link, before giving up. Both happen for a few seconds during a normal
+# heat-up: the heater some 25 to 40 seconds in, the link for up to 10 seconds.
+HEATER_BLIP = 15
+LINK_BLIP = 30
+
 # Fired on the bus for device triggers; see device_trigger.py.
 EVENT_DEVICE = f"{DOMAIN}_event"
 TRIGGER_TARGET_REACHED = "target_reached"
@@ -79,7 +85,7 @@ PORTABLE_MAX_TEMP = 210
 # The boost offsets a portable accepts on top of its target, in °C.
 MIN_BOOST = 1
 MAX_BOOST = 99
-TEMP_STEP = 5
+TEMP_STEP = 1
 # The lowest auto-off delay offered. The device itself accepts less, so a value
 # set lower elsewhere is still read back and shown -- it just cannot be chosen.
 MIN_AUTO_OFF_MINUTES = 20

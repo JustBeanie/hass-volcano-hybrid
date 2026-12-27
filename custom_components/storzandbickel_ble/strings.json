@@ -422,8 +422,11 @@
     "above_max_temp": {
       "message": "{temperature} °C is above this device's highest target of {max_temp} °C."
     },
+    "target_out_of_range": {
+      "message": "{temperature} {unit} is outside this device's range of {min_temp} to {max_temp} {unit}."
+    },
     "wait_timeout": {
-      "message": "The Volcano did not reach the target temperature within {seconds} seconds."
+      "message": "The vaporizer did not reach the target temperature within {seconds} seconds."
     },
     "wait_heater_off": {
       "message": "The heater is off, so the target temperature will not be reached."
@@ -432,7 +435,7 @@
       "message": "The target temperature was changed while waiting for it."
     },
     "wait_disconnected": {
-      "message": "The connection to the Volcano dropped while waiting."
+      "message": "The connection to the vaporizer was lost while waiting."
     },
     "connect_timeout": {
       "message": "The Volcano did not connect within {seconds} seconds."
@@ -464,11 +467,33 @@
         },
         "wait_until_reached": {
           "name": "Wait until reached",
-          "description": "Finish only once the vaporizer reports the target reached. The heater must be on. Stops with an error if the heater is switched off, the target is changed or the connection drops."
+          "description": "Finish only once the vaporizer reports the target reached. The heater must be on. Stops with an error if the heater goes off, the target is changed or the connection is lost."
         },
         "timeout": {
           "name": "Timeout",
           "description": "How long to wait before stopping with an error, in seconds."
+        }
+      }
+    },
+    "heat_to": {
+      "name": "Heat to temperature",
+      "description": "Sets the target, turns the heater on and waits until the vaporizer reports it is ready. Stops with an error if that doesn't happen, unless a response is requested.",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "The target, in the temperature unit Home Assistant is set to. Leave out to use the target already set."
+        },
+        "turn_on": {
+          "name": "Turn the heater on",
+          "description": "If off, the heater must already be on."
+        },
+        "timeout": {
+          "name": "Timeout",
+          "description": "How long to wait for the temperature before giving up, in seconds."
+        },
+        "tolerance": {
+          "name": "Tolerance",
+          "description": "Finish once the temperature is this many degrees or less below the target. 0 waits for the vaporizer's own ready signal, which is all a Venty or Veazy has."
         }
       }
     },

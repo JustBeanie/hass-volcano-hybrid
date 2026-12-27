@@ -27,6 +27,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -442,3 +443,60 @@ def test_last_fault_names_the_newest_code(
 ) -> None:
     """Unknown codes are flagged, not guessed; an unread log is unknown."""
     assert _last_fault(VolcanoState(history1=history)) == expected
+
+
+async def test_a_fahrenheit_step_always_moves_the_target(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """One °F is 0.56 °C, and the device stores whole °C."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    coordinator = loaded_entry.runtime_data
+    fake_client.reads[CHAR_TARGET_TEMP] = (1860).to_bytes(4, "little")
+    await coordinator.async_refresh()
+    climate_state = hass.states.get("climate.s_b_volcano_h")
+    assert climate_state.attributes["temperature"] == 367
+    assert climate_state.attributes["target_temp_step"] == 1
+
+    async def _set(fahrenheit: float) -> float:
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {ATTR_ENTITY_ID: "climate.s_b_volcano_h", "temperature": fahrenheit},
+            blocking=True,
+        )
+        target: float = coordinator.device.state.target_temperature
+        return target
+
+    # What is shown already: no change.
+    assert await _set(367) == 186
+    # 185.56 °C would round back to 186.
+    assert await _set(366) == 185
+    # And 185.56 is up from here.
+    assert await _set(366) == 186
+    # An ordinary change is only rounded.
+    assert await _set(379) == 193
+
+
+@pytest.mark.parametrize("unit", ["°C", "°F"])
+async def test_the_target_number_steps_by_one(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, unit: str
+) -> None:
+    """In the unit it is shown in."""
+    entity_id = "number.s_b_volcano_h_target_temperature"
+    er.async_get(hass).async_update_entity_options(
+        entity_id, "number", {"unit_of_measurement": unit}
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.attributes["unit_of_measurement"] == unit
+    assert state.attributes["step"] == 1
+
+    value = {"°C": 192, "°F": 378}[unit]
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {ATTR_ENTITY_ID: entity_id, "value": value},
+        blocking=True,
+    )
+    assert loaded_entry.runtime_data.device.state.target_temperature == 192
+    assert float(hass.states.get(entity_id).state) == pytest.approx(value, abs=0.5)

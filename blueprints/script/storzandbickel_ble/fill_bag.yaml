@@ -8,6 +8,8 @@ blueprint:
     If the temperature is not reached in time, or the connection drops while
     waiting, the heat and air are switched off and the script stops with an
     error instead of carrying on.
+
+    Needs version 4.4.4 or newer of the Storz & Bickel integration.
   domain: script
   author: JustBeanie
   source_url: https://github.com/JustBeanie/hass-volcano-hybrid/blob/master/blueprints/script/storzandbickel_ble/fill_bag.yaml
@@ -73,37 +75,27 @@ mode: single
 
 variables:
   volcano: !input volcano
+  heat_up_minutes: !input heat_up_minutes
   heat_off_after: !input heat_off_after
 
 sequence:
-  - action: climate.set_temperature
+  # Waits for the Volcano's own signal, and ends early if the target is
+  # changed, the heater is switched off by hand or the connection is lost.
+  - variables:
+      heat_up: {}
+  - action: storzandbickel_ble.heat_to
+    # The heat still has to go off if this fails outright.
+    continue_on_error: true
     target:
       entity_id: "{{ volcano }}"
     data:
       temperature: !input temperature
-  - action: climate.set_hvac_mode
-    target:
-      entity_id: "{{ volcano }}"
-    data:
-      hvac_mode: heat
-
-  # The climate entity reports "idle" once the Volcano itself says it has
-  # reached the target. The temperature is checked as well, because that
-  # signal can still be set from an earlier, lower target. Also ends on a
-  # dropped connection or the heater being switched off by hand, so neither
-  # is waited out to the full limit.
-  - wait_template: >-
-      {{ states(volcano) != 'heat'
-         or (state_attr(volcano, 'hvac_action') == 'idle'
-             and (state_attr(volcano, 'current_temperature') | float(0))
-                 >= (state_attr(volcano, 'temperature') | float(999)) - 2) }}
-    timeout:
-      minutes: !input heat_up_minutes
-    continue_on_timeout: true
+      timeout: "{{ heat_up_minutes * 60 }}"
+    response_variable: heat_up
   - if:
       - condition: template
         value_template: >-
-          {{ not wait.completed or states(volcano) != 'heat' }}
+          {{ not (heat_up.get(volcano) or {}).get('reached') }}
     then:
       - action: climate.set_fan_mode
         continue_on_error: true

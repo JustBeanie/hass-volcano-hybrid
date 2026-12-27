@@ -17,9 +17,10 @@ and they are ready to run; nothing has to be edited.
 
 The three scripts are for the Volcano Hybrid, the only device with an air
 pump. Temperatures are entered in whichever unit Home Assistant is set to.
+They need version 4.4.4 or newer of the integration.
 
 Each script gives up safely. If the temperature is not reached within the
-limit you set, the connection drops, or someone turns the heater off at the
+limit you set, the connection is lost, or someone turns the heater off at the
 device, it switches the air and the heat off and stops with an error, so a
 bag is never filled from a cold Volcano and the heater is not left on.
 

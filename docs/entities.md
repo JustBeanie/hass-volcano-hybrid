@@ -8,7 +8,7 @@
 | `switch.<name>_heater` | Heater on/off |
 | `switch.<name>_fan` | Fan on/off |
 | `light.<name>_screen` | Screen backlight, dimmable |
-| `number.<name>_target_temperature` | 40–230 °C in 5° steps |
+| `number.<name>_target_temperature` | 40–230 °C in 1° steps |
 | `number.<name>_auto_off_time` | 20–180 minutes. A shorter delay set on the device itself is still shown |
 | `sensor.<name>_temperature` | Current heat-block temperature |
 | `binary_sensor.<name>_connection` | Whether Home Assistant holds a Bluetooth link |

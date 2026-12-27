@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -51,6 +51,7 @@ from .const import (
 )
 from .crafty import CraftyDevice
 from .families import Family
+from .heat_wait import WAIT_DISCONNECTED, WAIT_HEATER_OFF, HeatWait
 from .qvap import QvapDevice
 from .volcano import VolcanoHybrid, VolcanoState
 
@@ -70,9 +71,8 @@ CONTENTION_THRESHOLD = 3
 # that the next poll was about to fix on its own.
 UNRESPONSIVE_THRESHOLD = 4
 
-# How far below the target the block may read and still count as reached for
-# a wait. The device holds within about a degree and reports in tenths.
-REACHED_TOLERANCE = 1.0
+# Half a degree Fahrenheit, in °C.
+HALF_FAHRENHEIT = 0.5 / 1.8
 
 # Link-health states beyond the ConnectionFailure kinds.
 HEALTH_CONNECTED = "connected"
@@ -160,6 +160,9 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         self._polls_started = 0
         self._last_good_poll = 0
         self._polls_at_command = 0
+        # Waits for the target that are running. They hold on to a link that
+        # was opened on demand.
+        self._heat_waits: set[HeatWait] = set()
         # Set by a poll that found nothing can hear the device; see
         # _async_refresh_finished.
         self._quiet_failure: UpdateFailed | None = None
@@ -201,8 +204,8 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
 
     @property
     def _within_demand_grace(self) -> bool:
-        """Return whether a command asked for the link recently."""
-        return (
+        """Return whether a command asked for the link recently, or still needs it."""
+        return bool(self._heat_waits) or (
             self._demanded_at is not None
             and time.monotonic() - self._demanded_at < ON_DEMAND_GRACE.total_seconds()
         )
@@ -263,7 +266,7 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         # link used to replace its timer with this shorter one, so the
         # configured wait never ran.
         if (
-            self.auto_connect
+            (self.auto_connect or self._heat_waits)
             and not self.device.connected
             and not self._reconnect_pending
             and self._cancel_reconnect is None
@@ -621,6 +624,7 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         would hold the device's only connection after the entry is gone.
         """
         self._unloading = True
+        self._async_end_heat_waits(WAIT_DISCONNECTED)
         self._async_cancel_reconnect()
         await self.async_shutdown()
         await self.device.async_disconnect()
@@ -655,6 +659,7 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
 
         # Off means off now: free the link for the phone app, forget any
         # pending reconnect and withdraw repairs nobody should act on.
+        self._async_end_heat_waits(WAIT_DISCONNECTED)
         self._async_cancel_reconnect()
         self._demanded_at = None
         self._async_clear_issues()
@@ -663,117 +668,111 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
 
     # -- waits for actions -------------------------------------------------
 
-    async def _async_wait_for(
-        self,
-        settled: Callable[[DeviceState], bool],
-        seconds: float,
-        timeout_key: str,
-        abort: Callable[[DeviceState], str | None] = lambda _state: None,
-        first: Callable[[], Coroutine[Any, Any, None]] | None = None,
-    ) -> None:
-        """Wait until ``settled`` holds, on this reading or a later one.
+    async def async_wait_until_reached(self, seconds: float) -> None:
+        """Wait for the device to report its current target reached.
 
-        Checked on every poll and push from here on. ``first`` gets a reading
-        that counts, for a caller whose current one is too old to. ``abort``
-        names the error to raise when a reading shows the wait can no longer
-        end well; ``timeout_key`` the one for running out of time.
+        Raises if that does not happen; see HeatWait.
         """
-        done: asyncio.Future[None] = self.hass.loop.create_future()
-        # An abort recorded just as the timeout fires is never awaited; read
-        # it here so asyncio does not log it as an exception nobody retrieved.
-        done.add_done_callback(lambda future: future.cancelled() or future.exception())
+        state = self.device.state
+        await self._async_wait_for_heat(
+            HeatWait(self, state.target_temperature, heating=bool(state.heater_on)),
+            seconds,
+        )
+
+    async def async_heat_to(
+        self,
+        celsius: float | None,
+        *,
+        turn_on: bool,
+        seconds: float,
+        tolerance: float,
+    ) -> None:
+        """Set the target, turn the heater on, and wait for the target.
+
+        Without ``celsius`` it waits for the target the device has. Raises if
+        a command cannot be sent, or if the target is not reached.
+        """
+        target = None
+        if celsius is not None:
+            await self._async_run_command(
+                self.device.async_set_target_temperature(celsius)
+            )
+            target = self.device.state.target_temperature
+        if turn_on:
+            await self._async_run_command(self.device.async_turn_heater_on())
+        # Without a command there is still an old reading not to go by.
+        self._polls_at_command = self._polls_started
+        await self._async_wait_for_heat(
+            HeatWait(self, target, heating=turn_on, tolerance=tolerance), seconds
+        )
+
+    @property
+    def fresh(self) -> bool:
+        """Return whether the device was read since the last command."""
+        return self._last_good_poll > self._polls_at_command
+
+    async def _async_wait_for_heat(self, wait: HeatWait, seconds: float) -> None:
+        """Run a wait for the target, with the link kept up meanwhile."""
+        self._heat_waits.add(wait)
+        remove = self.async_add_listener(wait.check)
+        try:
+            wait.start(seconds)
+            if not self.fresh:
+                # A command's own refresh is debounced, so it may be a while.
+                # Owned by the entry, so a wait that ends does not cancel it:
+                # Home Assistant records a canceled poll as a failed update.
+                # Checked after it too, as listeners are not told about a
+                # second failure in a row.
+                self.config_entry.async_create_task(
+                    self.hass, self.async_refresh(), eager_start=True
+                ).add_done_callback(lambda _task: wait.check())
+            wait.check()
+            await wait.done
+        finally:
+            remove()
+            wait.stop()
+            self._heat_waits.discard(wait)
+            # What follows a wait is usually another command.
+            self._demanded_at = time.monotonic()
+
+    @callback
+    def _async_end_heat_waits(self, reason: str) -> None:
+        """End every wait for the target: the user no longer wants it."""
+        for wait in self._heat_waits:
+            wait.finish(reason)
+        self._heat_waits.clear()
+
+    async def async_wait_connected(self, seconds: float) -> None:
+        """Wait for a live link."""
+        connected = asyncio.Event()
 
         @callback
         def _check() -> None:
-            if done.done():
-                return
-            state = self.device.state
-            if settled(state):
-                done.set_result(None)
-            elif reason := abort(state):
-                done.set_exception(
-                    HomeAssistantError(
-                        translation_domain=DOMAIN, translation_key=reason
-                    )
-                )
+            if self.device.state.connected:
+                connected.set()
 
         remove = self.async_add_listener(_check)
         try:
             async with asyncio.timeout(seconds):
-                if first is not None:
-                    # Owned by the entry and shielded from the timeout.
-                    # Canceling a poll part-way makes Home Assistant record
-                    # it as a failed update, so a wait that ran out of time
-                    # used to turn every entity unavailable until the next.
-                    await asyncio.shield(
-                        self.config_entry.async_create_task(
-                            self.hass, first(), eager_start=True
-                        )
+                # Owned by the entry and shielded from the timeout. Canceling
+                # a poll part-way makes Home Assistant record it as a failed
+                # update, so a wait that ran out of time used to turn every
+                # entity unavailable until the next.
+                await asyncio.shield(
+                    self.config_entry.async_create_task(
+                        self.hass, self._async_bring_up(), eager_start=True
                     )
+                )
                 _check()
-                await done
+                await connected.wait()
         except TimeoutError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
-                translation_key=timeout_key,
+                translation_key="connect_timeout",
                 translation_placeholders={"seconds": str(round(seconds))},
             ) from err
         finally:
             remove()
-
-    async def async_wait_until_reached(self, seconds: float) -> None:
-        """Wait for the device to report its current target reached.
-
-        Uses the device's own signal, plus the temperature: the bit is not
-        cleared by a small rise in the target, so on its own it can still be
-        set from the last target. A device that never says how hot it is only
-        has the signal. Aborts if the heater goes off, the target is
-        changed by someone else, or the link drops -- none of those ends with
-        this target reached.
-        """
-        target = self.device.state.target_temperature
-
-        def hot_enough(state: DeviceState) -> bool:
-            return (
-                state.current_temperature is not None
-                and target is not None
-                and state.current_temperature >= target - REACHED_TOLERANCE
-            )
-
-        def _settled(state: DeviceState) -> bool:
-            return bool(
-                state.heater_on
-                and state.target_reached
-                and (hot_enough(state) or not self.device.reports_temperature)
-            )
-
-        def _abort(state: DeviceState) -> str | None:
-            if not state.connected:
-                return "wait_disconnected"
-            if not state.heater_on:
-                return "wait_heater_off"
-            if state.target_temperature != target:
-                return "wait_target_changed"
-            return None
-
-        # The command's own refresh is debounced, so it may not have run yet.
-        fresh = self._last_good_poll > self._polls_at_command
-        await self._async_wait_for(
-            _settled,
-            seconds,
-            "wait_timeout",
-            _abort,
-            first=None if fresh else self.async_refresh,
-        )
-
-    async def async_wait_connected(self, seconds: float) -> None:
-        """Wait for a live link."""
-        await self._async_wait_for(
-            lambda state: state.connected,
-            seconds,
-            "connect_timeout",
-            first=self._async_bring_up,
-        )
 
     async def async_release(self) -> None:
         """Switch heat and air off, confirm it, then let go of the link.
@@ -782,6 +781,7 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         the next advertisement would reconnect. Read from the raw register,
         not the state, which is optimistic for a few seconds after a command.
         """
+        self._async_end_heat_waits(WAIT_HEATER_OFF)
         state = self.device.state
         if state.heater_on or state.fan_on:
             await self._async_run_command(self.device.async_turn_everything_off())
@@ -853,6 +853,7 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
 
     async def async_turn_heater_off(self) -> None:
         """Turn the heater off."""
+        self._async_end_heat_waits(WAIT_HEATER_OFF)
         await self.async_command(self.device.async_turn_heater_off())
 
     async def async_turn_fan_on(self) -> None:
@@ -866,6 +867,21 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
     async def async_set_temperature(self, celsius: float) -> None:
         """Set the target temperature."""
         await self.async_command(self.device.async_set_target_temperature(celsius))
+
+    async def async_adjust_temperature(self, celsius: float) -> None:
+        """Set the target from a control, where a step has to move it.
+
+        One °F is 0.56 °C and the device stores whole °C, so a step down from
+        186 °C, shown as 367 °F, asks for 185.56 °C and would round back to
+        186. When that happens the target goes one °C the way it was asked.
+        """
+        current = self.device.state.target_temperature
+        if current is not None and round(celsius) == current:
+            asked = celsius - current
+            # Half a °F, so that asking for the value shown changes nothing.
+            if abs(asked) > HALF_FAHRENHEIT:
+                celsius = current + (1 if asked > 0 else -1)
+        await self.async_set_temperature(celsius)
 
     async def async_set_brightness(self, percent: int) -> None:
         """Set the screen brightness."""

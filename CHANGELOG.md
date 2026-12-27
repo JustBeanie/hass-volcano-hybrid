@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`storzandbickel_ble.heat_to`**: sets a target, turns the heater on and waits
+  until the device is ready, in one step. It can answer whether it got there
+  instead of failing (#117). The three script blueprints use it, so they need
+  this version; import them again to get the change.
 - A [Bluetooth troubleshooting guide](docs/troubleshooting.md) that starts from
   what **Link health** shows (#67).
 - **Crafty: Charging** (#52), **battery health** and **charge and discharge
@@ -24,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Waiting for the target no longer gives up because the heater reads off for a
+  second or the link drops for a few, both normal during a heat-up (#117).
 - **Venty and Veazy: the current temperature no longer reads 3276.8 °C.** They
   don't report one, so the Temperature sensor is gone from both, and waiting
   for the temperature goes by their own ready signal (#115).
@@ -71,6 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The target temperature moves in 1° steps instead of 5°, and in °F a step
+  always moves it (#123).
 - Crafty: the switch called *Automatic Bluetooth shutdown* is now **Permanent
   Bluetooth**. On keeps Bluetooth on; the old name said the opposite. What the
   switch does and its entity ID are unchanged (#66).

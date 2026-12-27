@@ -1,11 +1,14 @@
-"""Tests for the set_temperature, connect and disconnect actions."""
+"""Tests for the set_temperature, heat_to, connect and disconnect actions."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.auth.models import User
+from homeassistant.components.bluetooth import BluetoothChange
 from homeassistant.const import ATTR_DEVICE_ID, ATTR_TEMPERATURE
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import (
@@ -14,18 +17,27 @@ from homeassistant.exceptions import (
     Unauthorized,
 )
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.storzandbickel_ble.ble_device import (
     ConnectionFailure,
     DeviceConnectionError,
 )
-from custom_components.storzandbickel_ble.const import CONF_AUTO_CONNECT, DOMAIN
+from custom_components.storzandbickel_ble.const import (
+    CONF_AUTO_CONNECT,
+    DOMAIN,
+    HEATER_BLIP,
+    LINK_BLIP,
+)
+from custom_components.storzandbickel_ble.heat_wait import WAIT_TIMEOUT, HeatWait
 from custom_components.storzandbickel_ble.volcano import (
     CHAR_CURRENT_TEMP,
     CHAR_FAN_OFF,
     CHAR_HEAT_OFF,
+    CHAR_HEAT_ON,
     CHAR_STATUS_REGISTER,
     CHAR_TARGET_TEMP,
     MASK_FAN,
@@ -34,8 +46,10 @@ from custom_components.storzandbickel_ble.volcano import (
     VolcanoHybrid,
 )
 
-from .conftest import ADDRESS, FORMATTED_MAC, FakeBleakClient
+from .conftest import ADDRESS, FORMATTED_MAC, FakeBleakClient, make_service_info
 
+GONE = DeviceConnectionError("gone", ConnectionFailure.CONNECT_FAILED)
+CLIMATE = "climate.s_b_volcano_h"
 UPDATE = "custom_components.storzandbickel_ble.volcano.VolcanoHybrid.async_update"
 
 
@@ -60,7 +74,20 @@ async def _call(hass: HomeAssistant, service: str, **data: object) -> None:
 async def _settle() -> None:
     """Let a waiting action get as far as it can."""
     for _ in range(20):
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.001)
+
+
+@pytest.fixture
+async def waits() -> AsyncGenerator[list[asyncio.Task[object]]]:
+    """Collect the waits a test starts, so a failed one is not left running.
+
+    Home Assistant would wait for it to end when it stops.
+    """
+    tasks: list[asyncio.Task[object]] = []
+    yield tasks
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # -- device selection --------------------------------------------------------
@@ -243,45 +270,347 @@ async def test_a_changed_target_ends_the_wait(
     assert err.value.translation_key == "wait_target_changed"
 
 
-async def test_a_dropped_link_ends_the_wait(
-    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
-) -> None:
-    """A lost connection stops the script rather than leaving it hanging."""
-    _status(fake_client, MASK_HEATER)
-    coordinator = loaded_entry.runtime_data
-    await coordinator.async_set_temperature(190)
-    task = asyncio.create_task(coordinator.async_wait_until_reached(30))
+type Start = Callable[..., Awaitable[asyncio.Task[object]]]
+
+
+@pytest.fixture
+def start(hass: HomeAssistant, waits: list[asyncio.Task[object]]) -> Start:
+    """Return a way to start heat_to that cleans up after itself."""
+
+    async def _started(**data: object) -> asyncio.Task[object]:
+        task = await _start(hass, **data)  # type: ignore[arg-type]
+        waits.append(task)
+        return task
+
+    return _started
+
+
+async def _start(
+    hass: HomeAssistant, *, response: bool = False, **data: object
+) -> asyncio.Task[object]:
+    """Start heat_to and let it get as far as its wait.
+
+    Untracked, so waiting for Home Assistant to settle does not wait on it.
+    """
+    task: asyncio.Task[object] = asyncio.create_task(
+        hass.services.async_call(
+            DOMAIN,
+            "heat_to",
+            {"entity_id": CLIMATE, **data},
+            blocking=True,
+            return_response=response,
+        )
+    )
     await _settle()
+    return task
+
+
+async def _later(hass: HomeAssistant, seconds: float) -> None:
+    """Let ``seconds`` go by for the timers of a wait."""
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await _settle()
+
+
+def _heat(fake_client: FakeBleakClient, celsius: float, *, ready: bool) -> None:
+    """Set what a heating vaporizer reads back."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = int(celsius * 10).to_bytes(4, "little")
+    _status(fake_client, MASK_HEATER | (MASK_TARGET_REACHED if ready else 0))
+
+
+async def test_heat_to_sets_heats_and_waits(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    start: Start,
+) -> None:
+    """One action for the target, the heater and the wait."""
+    _heat(fake_client, 150, ready=False)
+    task = await start(temperature=190)
+
+    written = [uuid for uuid, _ in fake_client.writes]
+    assert written == [CHAR_TARGET_TEMP, CHAR_HEAT_ON]
     assert not task.done()
 
-    coordinator.device._handle_disconnect(fake_client)
+    _heat(fake_client, 190, ready=True)
+    await loaded_entry.runtime_data.async_refresh()
+
+    assert await task is None
+
+
+async def test_heat_to_answers_when_asked(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    start: Start,
+) -> None:
+    """A response says it got there."""
+    _heat(fake_client, 190, ready=True)
+
+    task = await start(response=True, temperature=190)
+
+    assert await task == {CLIMATE: {"reached": True, "reason": "reached"}}
+
+
+async def _user_heater_off(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await entry.runtime_data.async_turn_heater_off()
+
+
+async def _user_auto_connect_off(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await entry.runtime_data.async_set_auto_connect(False)
+
+
+async def _user_changes_target(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await entry.runtime_data.async_set_temperature(200)
+
+
+async def _user_unloads(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def _user_disconnects(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await entry.runtime_data.async_release()
+
+
+async def _nothing_happens(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await _later(hass, 61)
+
+
+@pytest.mark.parametrize("response", [True, False])
+@pytest.mark.parametrize(
+    ("event", "reason"),
+    [
+        (_user_heater_off, "heater_off"),
+        (_user_disconnects, "heater_off"),
+        (_user_auto_connect_off, "disconnected"),
+        (_user_unloads, "disconnected"),
+        (_user_changes_target, "target_changed"),
+        (_nothing_happens, "timeout"),
+    ],
+)
+async def test_heat_to_ends_at_once_when_it_is_no_use(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    event: Callable[[HomeAssistant, MockConfigEntry], Awaitable[None]],
+    reason: str,
+    response: bool,
+    start: Start,
+) -> None:
+    """An answer if one was asked for, an error if not."""
+    _heat(fake_client, 150, ready=False)
+    task = await start(response=response, temperature=190, timeout=60)
+    assert not task.done()
+
+    await event(hass, loaded_entry)
+    await _settle()
+
+    assert task.done()
+    if response:
+        assert await task == {CLIMATE: {"reached": False, "reason": reason}}
+        return
+    with pytest.raises(HomeAssistantError) as err:
+        await task
+    assert err.value.translation_key == f"wait_{reason}"
+
+
+async def test_a_heater_blip_does_not_end_the_wait(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    start: Start,
+) -> None:
+    """Reading off for a moment is a normal part of heating up."""
+    coordinator = loaded_entry.runtime_data
+    _heat(fake_client, 150, ready=False)
+    task = await start(temperature=190)
+    # Past the few seconds in which the command counts for more than the
+    # register.
+    coordinator.device._optimistic.clear()
+
+    _status(fake_client, 0)
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert coordinator.device.state.heater_on is False
+    await _later(hass, HEATER_BLIP - 2)
+    assert not task.done()
+
+    # Back on, and the count starts over with the next one.
+    _heat(fake_client, 170, ready=False)
+    await coordinator.async_refresh()
+    await _later(hass, HEATER_BLIP + 5)
+    assert not task.done()
+
+    _status(fake_client, 0)
+    await coordinator.async_refresh()
+    await _later(hass, HEATER_BLIP + 1)
 
     with pytest.raises(HomeAssistantError) as err:
         await task
+    assert err.value.translation_key == "wait_heater_off"
+
+
+@pytest.mark.parametrize("auto_connect", [True, False])
+async def test_a_link_drop_does_not_end_the_wait(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    auto_connect: bool,
+    start: Start,
+) -> None:
+    """The next advertisement brings the link back, and the wait goes on.
+
+    With auto-connect off too: the wait is what still wants the link.
+    """
+    hass.config_entries.async_update_entry(
+        loaded_entry,
+        options={**loaded_entry.options, CONF_AUTO_CONNECT: auto_connect},
+    )
+    await hass.async_block_till_done()
+    coordinator = loaded_entry.runtime_data
+    _heat(fake_client, 150, ready=False)
+    task = await start(temperature=190)
+
+    # Longer than a link opened on demand is otherwise kept.
+    coordinator._demanded_at = None
+    await coordinator.async_refresh()
+    assert coordinator.device.connected
+
+    coordinator.device._handle_disconnect(fake_client)
+    await _settle()
+    assert not task.done()
+
+    _heat(fake_client, 190, ready=True)
+    coordinator.async_set_ble_device(make_service_info(), BluetoothChange.ADVERTISEMENT)
+    await _later(hass, 2)
+
+    assert coordinator.device.connected
+    await task
+
+
+async def test_a_lost_link_ends_the_wait(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """Gone for longer than a blip stops the script."""
+    coordinator = loaded_entry.runtime_data
+    _status(fake_client, MASK_HEATER)
+    await coordinator.async_set_temperature(190)
+    task = asyncio.create_task(coordinator.async_wait_until_reached(600))
+    await _settle()
+
+    coordinator.device._handle_disconnect(fake_client)
+    with patch(UPDATE, AsyncMock(side_effect=GONE)):
+        await _later(hass, LINK_BLIP + 1)
+
+        with pytest.raises(HomeAssistantError) as err:
+            await task
     assert err.value.translation_key == "wait_disconnected"
 
 
-async def test_an_abort_that_loses_to_the_timeout_is_not_left_unread(
-    hass: HomeAssistant, loaded_entry: MockConfigEntry
+async def test_heat_to_can_use_the_target_and_heater_as_they_are(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    start: Start,
 ) -> None:
-    """The timeout wins, and the abort it overtook is not logged as lost."""
-    coordinator = loaded_entry.runtime_data
+    """Without a temperature or turning anything on, it only waits."""
+    fake_client.reads[CHAR_TARGET_TEMP] = (1900).to_bytes(4, "little")
+    _heat(fake_client, 190, ready=True)
 
-    async def _abort_then_stall() -> None:
-        # The heater is off, so this reading aborts the wait...
-        coordinator.async_update_listeners()
-        # ...but the refresh is still running when the time is up.
-        await asyncio.sleep(1)
+    assert await (await start(turn_on=False)) is None
+    assert fake_client.writes == []
 
-    # No reading since the last command, so the wait starts with one.
-    coordinator._polls_at_command = coordinator._polls_started
-    with (
-        patch.object(coordinator, "async_refresh", _abort_then_stall),
-        pytest.raises(HomeAssistantError) as err,
+    # With the heater off there is nothing to wait for.
+    _status(fake_client, 0)
+    task = await start(response=True, turn_on=False)
+    assert await task == {CLIMATE: {"reached": False, "reason": "heater_off"}}
+
+
+@pytest.mark.parametrize(
+    ("current", "tolerance", "reached"),
+    [(184, 5, False), (185, 5, True), (185, 4, False), (None, 5, False)],
+)
+async def test_heat_to_can_finish_a_few_degrees_early(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    current: int | None,
+    tolerance: int,
+    reached: bool,
+    start: Start,
+) -> None:
+    """Without the ready signal, on the temperature alone."""
+    _heat(fake_client, current or 150, ready=False)
+    if current is None:
+        # The placeholder a cold block reports.
+        fake_client.reads[CHAR_CURRENT_TEMP] = (-180).to_bytes(4, "little", signed=True)
+    task = await start(response=True, temperature=190, tolerance=tolerance)
+
+    assert task.done() is reached
+    await _later(hass, 601)
+    assert (await task)[CLIMATE]["reached"] is reached
+
+
+async def test_heat_to_uses_the_units_of_home_assistant(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    start: Start,
+) -> None:
+    """374 °F is 190 °C, and 9 °F of tolerance is 5 °C."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    _heat(fake_client, 185, ready=False)
+
+    await (await start(temperature=374, tolerance=9))
+
+    assert (CHAR_TARGET_TEMP, (1900).to_bytes(4, "little")) in fake_client.writes
+
+    for outside in (103, 447):
+        with pytest.raises(ServiceValidationError) as err:
+            await (await start(temperature=outside))
+        assert err.value.translation_key == "target_out_of_range"
+        assert err.value.translation_placeholders == {
+            "temperature": str(outside),
+            "min_temp": "104",
+            "max_temp": "446",
+            "unit": "°F",
+        }
+
+
+@pytest.mark.parametrize("response", [True, False])
+async def test_heat_to_fails_if_the_command_does(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    response: bool,
+    start: Start,
+) -> None:
+    """Nothing was set, so there is nothing to answer."""
+    with patch.object(
+        VolcanoHybrid,
+        "async_set_target_temperature",
+        AsyncMock(side_effect=GONE),
     ):
-        await coordinator.async_wait_until_reached(0.01)
+        task = await start(response=response, temperature=190)
+        with pytest.raises(HomeAssistantError) as err:
+            await task
+    assert err.value.translation_key == "command_failed"
 
-    assert err.value.translation_key == "wait_timeout"
+
+async def test_heat_to_on_an_unavailable_vaporizer(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    fake_client: FakeBleakClient,
+    start: Start,
+) -> None:
+    """Home Assistant skips it, and only says so if a response is wanted.
+
+    The documentation describes this.
+    """
+    with patch(UPDATE, AsyncMock(side_effect=GONE)):
+        await loaded_entry.runtime_data.async_refresh()
+        await (await start(temperature=190))
+        assert fake_client.writes == []
+        with pytest.raises(HomeAssistantError):
+            await (await start(response=True, temperature=190))
 
 
 async def test_a_wait_that_times_out_does_not_cancel_the_poll(
@@ -514,3 +843,24 @@ async def test_disconnect_with_everything_already_off(
 def test_the_address_fixture_is_the_one_used() -> None:
     """Guard: the tests above assume the conftest vaporizer."""
     assert ADDRESS.lower() == FORMATTED_MAC
+
+
+async def test_a_reading_from_before_the_command_decides_nothing(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
+) -> None:
+    """Nor does anything that comes in after the wait has ended."""
+    coordinator = loaded_entry.runtime_data
+    _heat(fake_client, 190, ready=True)
+    fake_client.reads[CHAR_TARGET_TEMP] = (1900).to_bytes(4, "little")
+    await coordinator.async_refresh()
+    coordinator._polls_at_command = coordinator._polls_started
+    wait = HeatWait(coordinator, 190, heating=True)
+
+    wait.check()
+    assert not wait.done.done()
+
+    await coordinator.async_refresh()
+    wait.check()
+    assert wait.done.done()
+    wait.finish(WAIT_TIMEOUT)
+    assert wait.done.result() is None

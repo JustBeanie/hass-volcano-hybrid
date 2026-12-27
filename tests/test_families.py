@@ -508,6 +508,36 @@ async def test_waiting_on_a_venty_goes_by_its_ready_bit(
     assert hass.states.get("climate.my_venty").attributes["current_temperature"] is None
 
 
+@pytest.mark.parametrize(
+    ("fake_client", "family", "climate"),
+    [
+        ("crafty", Family.CRAFTY, "climate.my_crafty"),
+        ("venty", Family.VENTY, "climate.my_venty"),
+    ],
+    indirect=["fake_client"],
+)
+async def test_a_one_degree_target_round_trips(
+    hass: HomeAssistant,
+    mock_bluetooth: AsyncMock,
+    fake_client: FakeBleakClient,
+    family: Family,
+    climate: str,
+) -> None:
+    """Through the thermostat and the number alike."""
+    await _setup(hass, _entry(family))
+    number = f"{climate.replace('climate', 'number')}_target_temperature"
+
+    for domain, service, entity_id, field, value in (
+        ("climate", "set_temperature", climate, "temperature", 192),
+        ("number", "set_value", number, "value", 191),
+    ):
+        await hass.services.async_call(
+            domain, service, {ATTR_ENTITY_ID: entity_id, field: value}, blocking=True
+        )
+        assert hass.states.get(climate).attributes["temperature"] == value
+        assert float(hass.states.get(number).state) == value
+
+
 async def test_a_countdown_is_one_state_until_it_restarts(
     hass: HomeAssistant,
     mock_bluetooth: AsyncMock,

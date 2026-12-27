@@ -7,6 +7,8 @@ blueprint:
 
     If the temperature is not reached in time, or the connection drops, the
     heat and air are switched off and the script stops with an error.
+
+    Needs version 4.4.4 or newer of the Storz & Bickel integration.
   domain: script
   author: JustBeanie
   source_url: https://github.com/JustBeanie/hass-volcano-hybrid/blob/master/blueprints/script/storzandbickel_ble/bag_session.yaml
@@ -73,38 +75,35 @@ mode: single
 
 variables:
   volcano: !input volcano
+  heat_up_minutes: !input heat_up_minutes
   bags: !input bags
+  temperature: !input temperature
 
 sequence:
-  - action: climate.set_temperature
-    target:
-      entity_id: "{{ volcano }}"
-    data:
-      temperature: !input temperature
-  - action: climate.set_hvac_mode
-    target:
-      entity_id: "{{ volcano }}"
-    data:
-      hvac_mode: heat
-
   - repeat:
       count: "{{ bags | int }}"
       sequence:
         # Before every bag, not only the first: the block cools while a bag
-        # is being swapped. Ends early on a dropped connection or the heater
-        # being switched off by hand.
-        - wait_template: >-
-            {{ states(volcano) != 'heat'
-               or (state_attr(volcano, 'hvac_action') == 'idle'
-                   and (state_attr(volcano, 'current_temperature') | float(0))
-                       >= (state_attr(volcano, 'temperature') | float(999)) - 2) }}
-          timeout:
-            minutes: !input heat_up_minutes
-          continue_on_timeout: true
+        # is being swapped. After the first, a heater or target that was
+        # changed by hand during the pause is left as it is.
+        - variables:
+            heat_up: {}
+        - action: storzandbickel_ble.heat_to
+          # The heat still has to go off if this fails outright.
+          continue_on_error: true
+          target:
+            entity_id: "{{ volcano }}"
+          data:
+            temperature: >-
+              {{ temperature if repeat.first
+                 else state_attr(volcano, 'temperature') or temperature }}
+            turn_on: "{{ repeat.first }}"
+            timeout: "{{ heat_up_minutes * 60 }}"
+          response_variable: heat_up
         - if:
             - condition: template
               value_template: >-
-                {{ not wait.completed or states(volcano) != 'heat' }}
+                {{ not (heat_up.get(volcano) or {}).get('reached') }}
           then:
             - action: climate.set_fan_mode
               continue_on_error: true
