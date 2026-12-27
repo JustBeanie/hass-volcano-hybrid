@@ -22,7 +22,7 @@ from .entity import (
     StorzBickelEntityDescription,
     descriptions_for,
 )
-from .families import ALL_FAMILIES, QVAP, Family
+from .families import ALL_FAMILIES, PORTABLE, QVAP, Family
 
 # The coordinator owns every read, and writes are already serialized by the
 # single GATT lock in ble_device.py, so Home Assistant does not need to throttle.
@@ -102,7 +102,7 @@ BINARY_SENSORS: tuple[StorzBickelBinarySensorEntityDescription, ...] = (
         key="charging",
         translation_key="charging",
         device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
-        families=QVAP,
+        families=PORTABLE,
         is_on_fn=lambda state: state.charging,
     ),
     StorzBickelBinarySensorEntityDescription(

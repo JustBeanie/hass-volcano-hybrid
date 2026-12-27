@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Generator
 import struct
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+from bleak.exc import BleakError
 import pytest
 
 from custom_components.storzandbickel_ble.ble_device import (
@@ -15,9 +17,18 @@ from custom_components.storzandbickel_ble.ble_device import (
 from custom_components.storzandbickel_ble.crafty import (
     CHAR_AUTO_OFF_COUNTDOWN,
     CHAR_BATTERY,
+    CHAR_BATTERY_CURRENT,
+    CHAR_BATTERY_STATUS1,
+    CHAR_BATTERY_STATUS2,
+    CHAR_BATTERY_VOLTAGE,
     CHAR_BOOST,
+    CHAR_CHARGE_CYCLES,
+    CHAR_CHARGER_STATUS,
     CHAR_CURRENT_TEMP,
+    CHAR_DESIGN_CAPACITY,
+    CHAR_DISCHARGE_CYCLES,
     CHAR_FIRMWARE,
+    CHAR_FULL_CAPACITY,
     CHAR_HEAT_OFF,
     CHAR_HEAT_ON,
     CHAR_HOURS,
@@ -26,14 +37,16 @@ from custom_components.storzandbickel_ble.crafty import (
     CHAR_SERIAL_NUMBER,
     CHAR_STATUS1,
     CHAR_STATUS2,
+    CHAR_SYSTEM_STATUS,
     CHAR_TARGET_TEMP,
-    MASK_AUTO_BLE_SHUTDOWN,
     MASK_BOOST,
     MASK_CHARGE_LED_OFF,
     MASK_ERROR,
     MASK_FIND,
     MASK_HEATER,
     MASK_NEEDS_FACTORY_RESET,
+    MASK_PERMANENT_BLUETOOTH,
+    MASK_READY,
     MASK_SUPERBOOST,
     MASK_TARGET_REACHED,
     MASK_VIBRATION_OFF,
@@ -70,6 +83,18 @@ class FakeCraftyClient(FakeBleakClient):
     def __init__(self) -> None:
         """Start from a Crafty on current firmware, heating and at target."""
         super().__init__(reads=CRAFTY_READS)
+        self.asked: list[str] = []
+
+    def get_characteristic(self, uuid: str) -> object | None:
+        """Serve what there is a value for, and the two heater commands."""
+        if uuid in self.reads or uuid in (*CRAFTY_READS, CHAR_HEAT_ON, CHAR_HEAT_OFF):
+            return super().get_characteristic(uuid)
+        return None
+
+    async def read_gatt_char(self, uuid: str) -> bytes:
+        """Note every read."""
+        self.asked.append(uuid)
+        return await super().read_gatt_char(uuid)
 
     async def write_gatt_char(
         self, uuid: str, data: bytes, response: bool = True
@@ -256,9 +281,9 @@ async def test_led_brightness(
         ("async_set_vibration", True, MASK_TARGET_REACHED),
         ("async_set_charge_led", False, MASK_TARGET_REACHED | MASK_CHARGE_LED_OFF),
         (
-            "async_set_auto_ble_shutdown",
+            "async_set_permanent_bluetooth",
             True,
-            MASK_TARGET_REACHED | MASK_AUTO_BLE_SHUTDOWN,
+            MASK_TARGET_REACHED | MASK_PERMANENT_BLUETOOTH,
         ),
     ],
 )
@@ -335,7 +360,7 @@ def test_state_flags() -> None:
 
     busy = CraftyState(
         status1=MASK_BOOST | MASK_SUPERBOOST | MASK_ERROR | MASK_NEEDS_FACTORY_RESET,
-        status2=MASK_VIBRATION_OFF | MASK_AUTO_BLE_SHUTDOWN,
+        status2=MASK_VIBRATION_OFF | MASK_PERMANENT_BLUETOOTH,
     )
     assert busy.fault_known is True
     assert busy.any_fault is True
@@ -344,7 +369,7 @@ def test_state_flags() -> None:
     assert busy.needs_factory_reset is True
     assert busy.vibration is False
     assert busy.charge_led is True
-    assert busy.auto_ble_shutdown is True
+    assert busy.permanent_bluetooth is True
 
 
 async def test_a_setting_write_never_repeats_find(
@@ -450,3 +475,315 @@ async def test_everything_off_is_just_the_heater(
     await device.async_turn_everything_off()
 
     assert [uuid for uuid, _ in fake_client.writes] == [CHAR_HEAT_OFF]
+
+
+# -- what is read, and how often ---------------------------------------------
+
+
+@pytest.fixture
+def clock() -> Generator[Callable[[float], None]]:
+    """Move the time the Crafty schedules its reads by."""
+    now = [1000.0]
+
+    def _advance(seconds: float) -> None:
+        now[0] += seconds
+
+    with patch(
+        "custom_components.storzandbickel_ble.crafty.time.monotonic", lambda: now[0]
+    ):
+        yield _advance
+
+
+async def test_pushed_values_are_not_read_on_every_poll(
+    fake_client: FakeCraftyClient,
+    mock_establish_connection: AsyncMock,
+    clock: Callable[[float], None],
+) -> None:
+    """Between safety reads, a poll asks for the target and one register."""
+    device = _device()
+    await device.async_update()
+    fake_client.asked.clear()
+
+    clock(10)
+    await device.async_update()
+    assert fake_client.asked == [CHAR_TARGET_TEMP, CHAR_STATUS1]
+
+    fake_client.asked.clear()
+    clock(60)
+    await device.async_update()
+    assert {CHAR_CURRENT_TEMP, CHAR_STATUS2, CHAR_BATTERY} <= set(fake_client.asked)
+    # These change by command or on the device only.
+    assert CHAR_BOOST not in fake_client.asked
+
+    fake_client.asked.clear()
+    clock(600)
+    await device.async_update()
+    assert {CHAR_BOOST, CHAR_LED_BRIGHTNESS} <= set(fake_client.asked)
+
+
+async def test_values_that_are_not_pushed_are_read_every_time(
+    fake_client: FakeCraftyClient,
+    mock_establish_connection: AsyncMock,
+    clock: Callable[[float], None],
+) -> None:
+    """A device that refuses every subscription is polled as before."""
+    device = _device()
+    with patch.object(fake_client, "start_notify", side_effect=BleakError("no")):
+        await device.async_update()
+    fake_client.asked.clear()
+
+    clock(10)
+    await device.async_update()
+
+    assert set(fake_client.asked) == {
+        CHAR_TARGET_TEMP,
+        CHAR_CURRENT_TEMP,
+        CHAR_STATUS1,
+        CHAR_STATUS2,
+        CHAR_BATTERY,
+        CHAR_AUTO_OFF_COUNTDOWN,
+    }
+
+
+async def test_a_dead_link_is_noticed_between_safety_reads(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """The target failing is checked against the temperature first."""
+    device = _device()
+    await device.async_update()
+
+    del fake_client.reads[CHAR_TARGET_TEMP]
+    await device.async_update()  # the temperature still answers
+    fake_client.reads.clear()
+    with pytest.raises(DeviceConnectionError) as err:
+        await device.async_update()
+
+    assert err.value.kind is ConnectionFailure.NO_READS
+
+
+async def test_a_new_link_reads_everything(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """Whatever the schedule says, nothing is known about a new link."""
+    device = _device()
+    await device.async_update()
+    await device.async_disconnect()
+    fake_client.asked.clear()
+
+    await device.async_update()
+
+    assert {CHAR_CURRENT_TEMP, CHAR_BOOST, CHAR_FIRMWARE} <= set(fake_client.asked)
+
+
+async def test_a_repeated_value_tells_nobody(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """Ten identical notifications are no news; a different one is."""
+    device = _device()
+    await device.async_update()
+    pushed: list[object] = []
+    device.register_callback(pushed.append)
+
+    for _ in range(10):
+        fake_client.notify_callbacks[CHAR_BATTERY](None, bytearray(_u16(76)))
+        fake_client.notify_callbacks[CHAR_STATUS1](None, bytearray(_u16(MASK_HEATER)))
+    assert pushed == []
+
+    fake_client.notify_callbacks[CHAR_BATTERY](None, bytearray(_u16(75)))
+    assert len(pushed) == 1
+
+
+async def test_a_failed_read_keeps_the_value_but_not_the_temperature(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """An old battery level is close enough; an old temperature is not."""
+    device = _device()
+    with patch.object(fake_client, "start_notify", side_effect=BleakError("no")):
+        await device.async_update()
+        del fake_client.reads[CHAR_BATTERY], fake_client.reads[CHAR_CURRENT_TEMP]
+        state = await device.async_update()
+
+    assert state.battery == 76
+    assert state.current_temperature is None
+
+
+# -- ready ---------------------------------------------------------------------
+
+
+def test_ready_uses_the_bit_that_stays() -> None:
+    """Bit 2 of register 2 clears 2.4 s later; bit 8 of register 1 holds."""
+    device = _device()
+    device._apply(CHAR_STATUS2, _u16(MASK_TARGET_REACHED))
+    # Firmware that has not shown bit 8: the vendor app's bit is all there is.
+    device._apply(CHAR_STATUS1, _u16(MASK_HEATER))
+    assert device.state.target_reached is True
+
+    device._apply(CHAR_STATUS1, _u16(MASK_HEATER | MASK_READY))
+    device._apply(CHAR_STATUS2, _u16(0))
+    assert device.state.target_reached is True
+
+    # From then on bit 8 alone decides.
+    device._apply(CHAR_STATUS1, _u16(MASK_HEATER))
+    device._apply(CHAR_STATUS2, _u16(MASK_TARGET_REACHED))
+    assert device.state.target_reached is False
+
+
+# -- status words, charging and battery ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("words", "plugged_in", "charging"),
+    [
+        # Measured on a Crafty+ with firmware V04.26.
+        ((0x2404, 0x0000, 0x0000), False, False),
+        ((0x2405, 0x8084, 0x2000), True, True),
+        ((0x2405, 0x80D4, 0x2000), True, False),
+    ],
+    ids=["unplugged", "charging", "full"],
+)
+async def test_charging_comes_from_the_status_words(
+    fake_client: FakeCraftyClient,
+    mock_establish_connection: AsyncMock,
+    words: tuple[int, int, int],
+    plugged_in: bool,
+    charging: bool,
+) -> None:
+    """Plugged in and not full; none of the three is an error."""
+    fake_client.reads |= dict(
+        zip(
+            (CHAR_SYSTEM_STATUS, CHAR_BATTERY_STATUS1, CHAR_BATTERY_STATUS2),
+            map(_u16, words),
+            strict=True,
+        )
+    )
+    fake_client.reads[CHAR_CHARGER_STATUS] = _u16(2)
+
+    state = await _device().async_update()
+
+    assert state.plugged_in is plugged_in
+    assert state.charging is charging
+    assert state.any_fault is False
+    # With the words there, the charger status nobody has confirmed is not read.
+    assert CHAR_CHARGER_STATUS not in fake_client.asked
+
+
+async def test_full_shows_without_waiting_for_a_poll(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """The battery status word is pushed."""
+    fake_client.reads |= {
+        CHAR_SYSTEM_STATUS: _u16(0x2405),
+        CHAR_BATTERY_STATUS1: _u16(0x8084),
+        CHAR_BATTERY_STATUS2: _u16(0x2000),
+    }
+    device = _device()
+    await device.async_update()
+
+    fake_client.notify_callbacks[CHAR_BATTERY_STATUS1](None, bytearray(_u16(0x80D4)))
+
+    assert device.state.charging is False
+
+
+@pytest.mark.parametrize(
+    ("value", "charging"), [(0, False), (1, False), (2, True), (None, None)]
+)
+async def test_older_firmware_uses_the_charger_status(
+    fake_client: FakeCraftyClient,
+    mock_establish_connection: AsyncMock,
+    value: int | None,
+    charging: bool | None,
+) -> None:
+    """Without the three words, 2 means charging; without it, unknown."""
+    fake_client.reads[CHAR_FIRMWARE] = b"V02.40"
+    # Served, but this firmware is not one the words are documented for.
+    fake_client.reads[CHAR_SYSTEM_STATUS] = _u16(0x2405)
+    if value is not None:
+        fake_client.reads[CHAR_CHARGER_STATUS] = _u16(value)
+
+    state = await _device().async_update()
+
+    assert state.charging is charging
+    assert CHAR_SYSTEM_STATUS not in fake_client.asked
+
+
+def test_plugged_in_from_the_battery_when_the_system_word_is_missing() -> None:
+    """Battery status 2 says so too, and full is still unknown without 1."""
+    state = CraftyState(battery_status2=0x2000)
+    assert state.plugged_in is True
+    assert state.charging is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        CraftyState(status1=0x2000),
+        CraftyState(status1=0x0008),
+        CraftyState(status1=0, system_status=0x0200),
+        CraftyState(status1=0, system_status=0x0080),
+        CraftyState(status1=0, battery_status1=0x0400),
+        CraftyState(status1=0, battery_status1=0x0200),
+    ],
+)
+def test_any_error_bit_is_an_error(state: CraftyState) -> None:
+    """Each documented bit trips it on its own."""
+    assert state.any_fault is True
+
+
+async def test_battery_details_are_read_again_when_charging_changes(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """On connect, then only when a charge starts or stops."""
+    details = {
+        CHAR_FULL_CAPACITY: _u16(2400),
+        CHAR_DESIGN_CAPACITY: _u16(3000),
+        CHAR_CHARGE_CYCLES: _u16(40),
+        CHAR_DISCHARGE_CYCLES: _u16(41),
+    }
+    fake_client.reads |= details | {
+        CHAR_SYSTEM_STATUS: _u16(0x2404),
+        CHAR_BATTERY_STATUS1: _u16(0),
+        CHAR_BATTERY_STATUS2: _u16(0),
+    }
+    device = _device()
+    state = await device.async_update()
+    assert state.battery_health == 80.0
+    assert (state.charge_cycles, state.discharge_cycles) == (40, 41)
+
+    fake_client.asked.clear()
+    await device.async_update()
+    assert not set(details) & set(fake_client.asked)
+
+    fake_client.reads[CHAR_SYSTEM_STATUS] = _u16(0x2405)
+    fake_client.reads[CHAR_CHARGE_CYCLES] = _u16(41)
+    state = await device.async_update()
+    assert set(details) <= set(fake_client.asked)
+    assert state.charge_cycles == 41
+    assert fake_client.writes == []
+
+
+@pytest.mark.parametrize(("full", "design"), [(None, 3000), (2400, None), (2400, 0)])
+def test_battery_health_needs_both_capacities(
+    full: int | None, design: int | None
+) -> None:
+    """Unknown rather than a made-up percentage or a division by zero."""
+    state = CraftyState(full_capacity=full, design_capacity=design)
+    assert state.battery_health is None
+
+
+async def test_extended_diagnostics(
+    fake_client: FakeCraftyClient, mock_establish_connection: AsyncMock
+) -> None:
+    """Every documented battery and power value, None where it is not served."""
+    fake_client.reads[CHAR_BATTERY_VOLTAGE] = _u16(3870)
+    fake_client.reads[CHAR_BATTERY_CURRENT] = _u16(1200)
+    device = _device()
+    assert await device.async_read_extended_diagnostics() == {}
+    mock_establish_connection.assert_not_called()
+
+    await device.async_connect()
+    values = await device.async_read_extended_diagnostics()
+
+    assert values["0xb3"] == 3870
+    assert values["0xe3"] == 1200
+    assert values["0x13"] is None
+    assert list(values)[-1] == "0x183"

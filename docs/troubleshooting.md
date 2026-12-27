@@ -22,8 +22,8 @@ A Crafty, Venty or Veazy turns Bluetooth off when idle. Its entities are
 unavailable until it wakes. This is normal, so there is no repair. Turn the
 device on and Home Assistant connects when it hears it.
 
-To keep Bluetooth on, turn off **Automatic Bluetooth shutdown** (Crafty) or turn
-on **Permanent Bluetooth** (Veazy). Both use more battery. You can only change
+To keep Bluetooth on, turn on **Permanent Bluetooth** (Crafty and Veazy). It uses
+more battery. You can only change
 them while the device is connected.
 
 ### The app holds the connection

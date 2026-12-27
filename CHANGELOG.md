@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A [Bluetooth troubleshooting guide](docs/troubleshooting.md) that starts from
   what **Link health** shows (#67).
+- **Crafty: Charging** (#52), **battery health** and **charge and discharge
+  cycles**, plus **battery voltage** and **current**, which are disabled by
+  default and read only while enabled (#139). Worked out by other projects on
+  one or two Crafty+, so unconfirmed here.
+- Diagnostics list what the device serves over Bluetooth, and a Crafty's
+  battery and power values (#53).
 
 ### Fixed
 
@@ -42,8 +48,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read, and service mode and the display settings no longer go unknown for a
   poll (#131).
 
+- **Crafty: Ready** stays on while the device holds its temperature, instead of
+  going off a couple of seconds after getting there (#116).
+- **Target reached** fires once per heat-up. It fired again each time the
+  device dipped a little and recovered (#116).
+- Crafty: **Error** also shows problems reported in the system and battery
+  status, on firmware V02.51 or newer (#51).
+
 ### Changed
 
+- Crafty: the switch called *Automatic Bluetooth shutdown* is now **Permanent
+  Bluetooth**. On keeps Bluetooth on; the old name said the opposite. What the
+  switch does and its entity ID are unchanged (#66).
+- Crafty: values the device sends on its own are read once a minute instead of
+  on every poll (#48), and one that repeats itself no longer updates every
+  entity (#132).
 - The card and the status row no longer search every entity in Home Assistant
   on each state change (#129).
 - Turning the heater or the pump off shows straight away instead of a second

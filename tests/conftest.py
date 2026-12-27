@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from bleak.backends.device import BLEDevice
@@ -146,6 +147,17 @@ class FakeBleakClient:
     def services(self) -> FakeBleakClient:
         """Stand in for the service collection; only lookups are needed."""
         return self
+
+    def __iter__(self) -> Iterator[SimpleNamespace]:
+        """List the served characteristics the way a service collection does."""
+        yield SimpleNamespace(
+            uuid="service",
+            characteristics=[
+                SimpleNamespace(uuid=uuid, properties=["write", "read"])
+                for uuid in self.reads
+                if uuid not in self.missing
+            ],
+        )
 
     def get_characteristic(self, uuid: str) -> object | None:
         """Resolve a characteristic the way BleakGATTServiceCollection does."""

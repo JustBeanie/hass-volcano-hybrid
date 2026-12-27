@@ -25,6 +25,7 @@ from custom_components.storzandbickel_ble.ble_device import (
 )
 from custom_components.storzandbickel_ble.const import CONF_MODEL, DOMAIN
 from custom_components.storzandbickel_ble.crafty import (
+    CHAR_BATTERY_VOLTAGE,
     CHAR_BOOST,
     CHAR_FIRMWARE,
     CHAR_STATUS2,
@@ -164,6 +165,10 @@ async def test_a_crafty_gets_its_entities(
         "binary_sensor.boost",
         "binary_sensor.superboost",
         "binary_sensor.error",
+        "binary_sensor.charging",
+        "sensor.battery_health",
+        "sensor.charge_cycles",
+        "sensor.discharge_cycles",
         "binary_sensor.ready",
         "number.boost_temperature",
         "number.led_brightness",
@@ -190,6 +195,30 @@ async def test_a_crafty_gets_its_entities(
         hass.states.get("number.my_crafty_target_temperature").attributes["max"] == 210
     )
     assert hass.states.get("sensor.my_crafty_battery").state == "76"
+
+
+async def test_voltage_is_read_only_while_its_sensor_is_enabled(
+    hass: HomeAssistant, mock_bluetooth: AsyncMock, fake_client: FakeCraftyClient
+) -> None:
+    """A disabled sensor costs no Bluetooth traffic."""
+    fake_client.reads[CHAR_BATTERY_VOLTAGE] = (3870).to_bytes(2, "little")
+    entry = _entry(Family.CRAFTY)
+    await _setup(hass, entry)
+    await entry.runtime_data.async_refresh()
+    assert CHAR_BATTERY_VOLTAGE not in fake_client.asked
+
+    entity_id = "sensor.my_crafty_battery_voltage"
+    er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    assert float(hass.states.get(entity_id).state) == 3870
+    device = entry.runtime_data.device
+    assert device.wanted_reads == {CHAR_BATTERY_VOLTAGE}
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert device.wanted_reads == set()
 
 
 async def test_the_device_page_names_the_right_model(

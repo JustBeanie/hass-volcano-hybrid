@@ -56,7 +56,7 @@ body:
     attributes:
       label: Diagnostics download
       description: |
-        In Home Assistant, go to Settings → Devices & services → Storz & Bickel BLE → ⋮ → Download diagnostics. Attach the redacted JSON download and check it for any personal information before uploading.
+        In Home Assistant, go to Settings → Devices & services → Storz & Bickel BLE → ⋮ → Download diagnostics. Attach the redacted JSON download and check it for any personal information before uploading. It includes a list of what the device serves over Bluetooth, so please download it while the device is connected.
     validations:
       required: true
       accept: ".json"

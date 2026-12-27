@@ -117,13 +117,13 @@ async def test_an_automation_fires_on_its_trigger(
     assert [call.data["type"] for call in calls] == ["target_reached"]
 
 
-async def test_target_reached_fires_once_per_edge(
+async def test_target_reached_fires_once_per_heat_up(
     hass: HomeAssistant,
     loaded_entry: MockConfigEntry,
     fake_client: FakeBleakClient,
     events: list[dict[str, object]],
 ) -> None:
-    """Flicker of the same state fires nothing; a fresh rise fires again."""
+    """A dip and recovery is not news; a new target or heat-up is."""
     _push(fake_client, MASK_HEATER)
     _push(fake_client, MASK_HEATER | MASK_TARGET_REACHED)
     _push(fake_client, MASK_HEATER | MASK_TARGET_REACHED | 0x0001)
@@ -135,7 +135,20 @@ async def test_target_reached_fires_once_per_edge(
     _push(fake_client, MASK_HEATER)
     _push(fake_client, MASK_HEATER | MASK_TARGET_REACHED)
     await hass.async_block_till_done()
-    assert [event["type"] for event in events] == ["target_reached"] * 2
+    assert len(events) == 1
+
+    await loaded_entry.runtime_data.async_set_temperature(210)
+    _push(fake_client, MASK_HEATER)
+    _push(fake_client, MASK_HEATER | MASK_TARGET_REACHED)
+    await hass.async_block_till_done()
+    assert len(events) == 2
+    assert events[1]["temperature"] == 210.0
+
+    _push(fake_client, 0)
+    _push(fake_client, MASK_HEATER)
+    _push(fake_client, MASK_HEATER | MASK_TARGET_REACHED)
+    await hass.async_block_till_done()
+    assert [event["type"] for event in events] == ["target_reached"] * 3
 
 
 async def test_target_reached_needs_the_heater_on(
@@ -167,6 +180,10 @@ async def test_nothing_fires_for_the_state_found_at_startup(
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     await config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    # Nor is recovering from a dip in that same heat-up.
+    _push(fake_client, MASK_HEATER | MASK_HEATER_PUMP_FAULT)
+    _push(fake_client, MASK_HEATER | MASK_TARGET_REACHED | MASK_HEATER_PUMP_FAULT)
     await hass.async_block_till_done()
 
     assert events == []

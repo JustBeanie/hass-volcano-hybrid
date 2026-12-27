@@ -76,8 +76,8 @@ with the diagnostics download attached, even if everything works. The
 They also behave differently from the Volcano in one way that matters: they are
 battery devices that switch Bluetooth off when idle. Their entities show as
 unavailable while the device sleeps and come back when it wakes, without errors or
-repairs. The Crafty's **Automatic Bluetooth shutdown** and the Veazy's **Permanent
-Bluetooth** switches change that, at the cost of battery life.
+repairs. The **Permanent Bluetooth** switch (Crafty and Veazy) keeps Bluetooth on, at the
+cost of battery life.
 
 ### Entities on the portable devices
 
@@ -96,11 +96,19 @@ firmware sensors, and the device triggers. On top of that:
 | Brightness | LED, 0–100 % | Display, 1–9 | Display, 1–9 |
 | Find device (button) | Crafty+ only | ✓ | ✓ |
 | Error, needs factory reset | ✓ | | |
-| Charge LED, automatic Bluetooth shutdown | ✓ | | |
-| Charging, bootloader mode | | ✓ | ✓ |
+| Charge LED | ✓ | | |
+| Charging | ✓ | ✓ | ✓ |
+| Battery health, charge and discharge cycles | ✓ | | |
+| Battery voltage and current (disabled by default) | ✓ | | |
+| Bootloader mode | | ✓ | ✓ |
 | Display °F, charge optimization, charge limit, boost on display, boost never times out | | ✓ | ✓ |
 | Total heating and charging time | Heating (hours) | ✓ | ✓ |
-| Permanent Bluetooth, color | | | ✓ |
+| Permanent Bluetooth | ✓ | | ✓ |
+| Color | | | ✓ |
+
+On the Crafty, Charging, battery health, cycles, voltage and current come from
+values the Storz & Bickel app never shows. Other projects worked them out on one
+or two Crafty+, so treat them as unconfirmed until more owners report theirs.
 
 A Venty or Veazy sitting in its **bootloader** (after an interrupted update) is
 reported but never controlled. This integration does not install firmware on any

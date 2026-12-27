@@ -94,6 +94,15 @@
       "auto_off_countdown": {
         "default": "mdi:timer-sand"
       },
+      "battery_health": {
+        "default": "mdi:battery-heart-variant"
+      },
+      "charge_cycles": {
+        "default": "mdi:battery-sync"
+      },
+      "discharge_cycles": {
+        "default": "mdi:battery-sync-outline"
+      },
       "heater_mode": {
         "default": "mdi:radiator"
       },
@@ -140,9 +149,6 @@
       },
       "charge_led": {
         "default": "mdi:led-on"
-      },
-      "auto_ble_shutdown": {
-        "default": "mdi:bluetooth-off"
       },
       "charge_optimisation": {
         "default": "mdi:battery-heart-variant"

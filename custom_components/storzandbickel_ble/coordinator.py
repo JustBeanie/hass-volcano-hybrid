@@ -139,6 +139,10 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
         # The last value of each edge-triggered signal. None until the first
         # reading, so nothing fires for a state the device was already in.
         self._last_target_reached: bool | None = None
+        # The target being heated to, None with the heater off, and whether
+        # reaching it has been announced.
+        self._heating_to: float | None = None
+        self._reached_announced = False
         self._last_any_fault: bool | None = None
         # The serial number, firmware and model last written to the device
         # registry; see _async_sync_device_details.
@@ -530,14 +534,25 @@ class StorzBickelCoordinator(DataUpdateCoordinator[DeviceState]):
     def _async_fire_edges(self, *, include_fault: bool = True) -> None:
         """Fire the triggers whose signal has just gone from off to on."""
         state = self.device.state
+        heating_to = state.target_temperature if state.heater_on else None
+        if heating_to != self._heating_to:
+            self._heating_to = heating_to
+            self._reached_announced = False
         reached = state.target_reached
         if reached is not None:
             # Only while heating: the bit can stay set after the heater stops.
             reached = reached and state.heater_on
-            if self._last_target_reached is False and reached:
-                self._async_fire(
-                    TRIGGER_TARGET_REACHED, temperature=state.target_temperature
-                )
+            # Once per heat-up: a Crafty clears the bit whenever it dips about
+            # 2 °C, and recovering from that is not news.
+            if reached and not self._reached_announced:
+                if self._last_target_reached is False:
+                    self._async_fire(
+                        TRIGGER_TARGET_REACHED, temperature=state.target_temperature
+                    )
+                    self._reached_announced = True
+                elif self._last_target_reached is None:
+                    # Already there when first read.
+                    self._reached_announced = True
             self._last_target_reached = reached
 
         if include_fault and state.fault_known:

@@ -9,13 +9,16 @@ sleeps: Bluetooth goes off when it is idle.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 import logging
 import struct
+import time
 from typing import ClassVar
 
 from .ble_device import (
+    DEVICE_INFO_INTERVAL,
     ConnectionFailure,
     DeviceConnectionError,
     DeviceState,
@@ -53,19 +56,54 @@ CHAR_HOURS = _uuid(0x23)
 CHAR_MINUTES = _uuid(0x1E3)
 CHAR_STATUS1 = _uuid(0x93)
 CHAR_STATUS2 = _uuid(0x1C3)
+# Three more status words, from firmware V02.51 on.
+CHAR_SYSTEM_STATUS = _uuid(0x83)
+CHAR_BATTERY_STATUS1 = _uuid(0x63)
+CHAR_BATTERY_STATUS2 = _uuid(0x73)
+# The vendor app reads none of these. Their meaning comes from community
+# clients, checked against downloads from one or two Crafty+.
+CHAR_CHARGER_STATUS = _uuid(0xA3)
+CHAR_BATTERY_VOLTAGE = _uuid(0xB3)  # mV
+CHAR_BATTERY_CURRENT = _uuid(0xE3)  # mA, positive whether charging or heating
+CHAR_FULL_CAPACITY = _uuid(0x143)  # mAh
+CHAR_DISCHARGE_CYCLES = _uuid(0x163)
+CHAR_CHARGE_CYCLES = _uuid(0x173)
+CHAR_DESIGN_CAPACITY = _uuid(0x183)  # mAh; advertised as writable, never written
+
+# Read raw for a diagnostics download: every battery and power value the
+# community has documented (voltages, currents, temperatures, capacities, cycles).
+EXTENDED_DIAGNOSTICS = (0x13, 0x43, *range(0xB3, 0x184, 0x10))
 
 # Status register 1.
 MASK_HEATER = 0x0010
 MASK_BOOST = 0x0020
 MASK_SUPERBOOST = 0x0040
+# At temperature. Follows the device's own hysteresis of about 2 °C.
+MASK_READY = 0x0100
 MASK_ERROR = 0x2008
 MASK_NEEDS_FACTORY_RESET = 0x8000
 # Status register 2, written back as a whole word.
 MASK_VIBRATION_OFF = 0x0001  # inverted
 MASK_CHARGE_LED_OFF = 0x0002  # inverted
+# What the vendor app uses for "at temperature". A Crafty+ on V04.26 clears it
+# again 2.4 s after setting it, so it only counts where MASK_READY never shows.
 MASK_TARGET_REACHED = 0x0004
 MASK_FIND = 0x0008  # buzzes for 30 s, then clears itself
-MASK_AUTO_BLE_SHUTDOWN = 0x1000
+MASK_PERMANENT_BLUETOOTH = 0x1000
+# System status.
+MASK_PLUGGED_IN = 0x0001
+MASK_SYSTEM_ERROR = 0x0280
+# Battery status 1. Both "full" bits are set once charging has finished.
+MASK_BATTERY_FULL = 0x0050
+MASK_BATTERY_ERROR = 0x0600
+# Battery status 2.
+MASK_BATTERY_PLUGGED_IN = 0x2000
+
+CHARGER_CHARGING = 2
+
+# Values the device pushes are still re-read this often, in seconds, in case a
+# notification was lost.
+PUSHED_READ_INTERVAL = 60.0
 
 # Below this firmware the heater cannot be switched over Bluetooth at all, and
 # the settings are not exposed: the device can only be watched.
@@ -91,10 +129,24 @@ class CraftyState(DeviceState):
     minutes_of_operation: int | None = None
     status1: int | None = None
     status2: int | None = None
+    system_status: int | None = None
+    battery_status1: int | None = None
+    battery_status2: int | None = None
+    charger_status: int | None = None
+    battery_voltage: int | None = None
+    battery_current: int | None = None
+    full_capacity: int | None = None
+    design_capacity: int | None = None
+    charge_cycles: int | None = None
+    discharge_cycles: int | None = None
+    # Whether register 1 has ever shown the ready bit; older firmware may not.
+    ready_bit_seen: bool = False
 
     @property
     def target_reached(self) -> bool | None:
-        """Return the device's "setpoint reached" bit (register 2, bit 2)."""
+        """Return whether the device reports it is at temperature."""
+        if self.ready_bit_seen:
+            return _bit(self.status1, MASK_READY)
         return _bit(self.status2, MASK_TARGET_REACHED)
 
     @property
@@ -104,8 +156,39 @@ class CraftyState(DeviceState):
 
     @property
     def any_fault(self) -> bool:
-        """Return whether the device asks for support."""
-        return bool((self.status1 or 0) & MASK_ERROR)
+        """Return whether any status word asks for support."""
+        return bool(
+            (self.status1 or 0) & MASK_ERROR
+            or (self.system_status or 0) & MASK_SYSTEM_ERROR
+            or (self.battery_status1 or 0) & MASK_BATTERY_ERROR
+        )
+
+    @property
+    def plugged_in(self) -> bool | None:
+        """Return whether the charger is connected."""
+        plugged = _bit(self.system_status, MASK_PLUGGED_IN)
+        if plugged is None:
+            plugged = _bit(self.battery_status2, MASK_BATTERY_PLUGGED_IN)
+        return plugged
+
+    @property
+    def charging(self) -> bool | None:
+        """Return whether the battery is charging: plugged in and not full."""
+        plugged = self.plugged_in
+        if plugged and self.battery_status1 is not None:
+            return self.battery_status1 & MASK_BATTERY_FULL != MASK_BATTERY_FULL
+        if plugged is False:
+            return False
+        if self.charger_status is None:
+            return None
+        return self.charger_status == CHARGER_CHARGING
+
+    @property
+    def battery_health(self) -> float | None:
+        """Return what a full charge holds, as a percentage of a new battery."""
+        if self.full_capacity is None or not self.design_capacity:
+            return None
+        return round(100 * self.full_capacity / self.design_capacity, 1)
 
     @property
     def boost(self) -> bool | None:
@@ -135,9 +218,9 @@ class CraftyState(DeviceState):
         return None if off is None else not off
 
     @property
-    def auto_ble_shutdown(self) -> bool | None:
-        """Return whether the device switches Bluetooth off when idle."""
-        return _bit(self.status2, MASK_AUTO_BLE_SHUTDOWN)
+    def permanent_bluetooth(self) -> bool | None:
+        """Return whether Bluetooth stays on while the device is idle."""
+        return _bit(self.status2, MASK_PERMANENT_BLUETOOTH)
 
     @property
     def controllable(self) -> bool:
@@ -168,6 +251,46 @@ def _decode_tenths(raw: bytes | None) -> float | None:
     return None if value is None else value / 10
 
 
+def _decode_word(raw: bytes | None) -> int | None:
+    """Decode a 16-bit status word."""
+    value = _decode_int(raw)
+    return None if value is None else value & 0xFFFF
+
+
+# Where each characteristic's value goes, and how it is decoded.
+VALUES: dict[str, tuple[str, Callable[[bytes | None], float | int | None]]] = {
+    CHAR_CURRENT_TEMP: ("current_temperature", _decode_tenths),
+    CHAR_TARGET_TEMP: ("target_temperature", _decode_target),
+    CHAR_BOOST: ("boost_offset", _decode_tenths),
+    CHAR_BATTERY: ("battery", _decode_int),
+    CHAR_LED_BRIGHTNESS: ("led_brightness", _decode_int),
+    CHAR_AUTO_OFF_COUNTDOWN: ("auto_off_countdown", _decode_int),
+    CHAR_HOURS: ("hours_of_operation", _decode_int),
+    CHAR_MINUTES: ("minutes_of_operation", _decode_int),
+    CHAR_STATUS1: ("status1", _decode_word),
+    CHAR_STATUS2: ("status2", _decode_word),
+    CHAR_SYSTEM_STATUS: ("system_status", _decode_word),
+    CHAR_BATTERY_STATUS1: ("battery_status1", _decode_word),
+    CHAR_BATTERY_STATUS2: ("battery_status2", _decode_word),
+    CHAR_CHARGER_STATUS: ("charger_status", _decode_word),
+    CHAR_BATTERY_VOLTAGE: ("battery_voltage", _decode_int),
+    CHAR_BATTERY_CURRENT: ("battery_current", _decode_int),
+    CHAR_FULL_CAPACITY: ("full_capacity", _decode_int),
+    CHAR_DESIGN_CAPACITY: ("design_capacity", _decode_int),
+    CHAR_CHARGE_CYCLES: ("charge_cycles", _decode_int),
+    CHAR_DISCHARGE_CYCLES: ("discharge_cycles", _decode_int),
+}
+
+# The firmware that has the three extra status words also accepts commands.
+STATUS_WORDS = (CHAR_SYSTEM_STATUS, CHAR_BATTERY_STATUS1, CHAR_BATTERY_STATUS2)
+BATTERY_DETAILS = (
+    CHAR_FULL_CAPACITY,
+    CHAR_DESIGN_CAPACITY,
+    CHAR_CHARGE_CYCLES,
+    CHAR_DISCHARGE_CYCLES,
+)
+
+
 class CraftyDevice(StorzBickelDevice):
     """Bluetooth LE client for a Crafty or Crafty+."""
 
@@ -180,6 +303,7 @@ class CraftyDevice(StorzBickelDevice):
         CHAR_STATUS1,
         CHAR_STATUS2,
         CHAR_AUTO_OFF_COUNTDOWN,
+        CHAR_BATTERY_STATUS1,
     )
     active_interval: ClassVar[timedelta] = timedelta(seconds=10)
     idle_interval: ClassVar[timedelta] = timedelta(seconds=30)
@@ -190,6 +314,19 @@ class CraftyDevice(StorzBickelDevice):
         """Initialize the client for ``address``."""
         super().__init__(address, CraftyState())
         self._state: CraftyState
+        # When the pushed values and the slow ones were last read, and the
+        # charging state the battery details were read in.
+        self._pushed_read_at: float | None = None
+        self._slow_read_at: float | None = None
+        self._details_read = False
+        self._details_charging: bool | None = None
+
+    def _forget_link_info(self) -> None:
+        """Make the first poll on the next link read everything."""
+        super()._forget_link_info()
+        self._pushed_read_at = None
+        self._slow_read_at = None
+        self._details_read = False
 
     @property
     def state(self) -> CraftyState:
@@ -198,55 +335,70 @@ class CraftyDevice(StorzBickelDevice):
 
     # -- reading -----------------------------------------------------------
 
-    def _apply(self, uuid: str, raw: bytes | None) -> None:
-        """Store one characteristic's value."""
+    def _apply(self, uuid: str, raw: bytes | None) -> bool:
+        """Store one characteristic's value; return whether anything changed.
+
+        A read that gave nothing keeps the last value, except for the current
+        temperature, which must not go on showing an old one.
+        """
         state = self._state
-        if uuid == CHAR_CURRENT_TEMP:
-            state.current_temperature = _decode_tenths(raw)
-        elif uuid == CHAR_TARGET_TEMP:
-            if (target := _decode_target(raw)) is not None:
-                state.target_temperature = target
-        elif uuid == CHAR_BOOST:
-            state.boost_offset = _decode_tenths(raw)
-        elif uuid == CHAR_BATTERY:
-            state.battery = _decode_int(raw)
-        elif uuid == CHAR_LED_BRIGHTNESS:
-            state.led_brightness = _decode_int(raw)
-        elif uuid == CHAR_AUTO_OFF_COUNTDOWN:
-            state.auto_off_countdown = _decode_int(raw)
-        elif uuid == CHAR_STATUS1:
-            if (value := _decode_int(raw)) is not None:
-                state.status1 = value & 0xFFFF
-                state.heater_on = bool(value & MASK_HEATER)
-        elif uuid == CHAR_STATUS2 and (value := _decode_int(raw)) is not None:
-            state.status2 = value & 0xFFFF
+        name, decode = VALUES[uuid]
+        value = decode(raw)
         state.raw[uuid[:8]] = raw.hex() if raw else None
+        if value is None and uuid != CHAR_CURRENT_TEMP:
+            return False
+        changed = bool(getattr(state, name) != value)
+        setattr(state, name, value)
+        if uuid == CHAR_STATUS1:
+            heater = bool(_bit(state.status1, MASK_HEATER))
+            changed = changed or state.heater_on != heater
+            state.heater_on = heater
+            if _bit(state.status1, MASK_READY):
+                state.ready_bit_seen = True
+        return changed
 
     def _handle_notification(self, uuid: str, data: bytes) -> None:
-        """Apply a pushed value and tell the coordinator."""
-        self._apply(uuid, data)
-        self._notify_listeners()
+        """Apply a pushed value, and tell the coordinator if it is news."""
+        if self._apply(uuid, data):
+            self._notify_listeners()
+
+    async def _refresh(self, *uuids: str) -> None:
+        """Read and store characteristics. Assumes the lock is held."""
+        for uuid in uuids:
+            self._apply(uuid, await self._read(uuid))
 
     async def async_update(self) -> CraftyState:
-        """Refresh and return the device state."""
+        """Refresh and return the device state.
+
+        The target and register 1 are read every time: the target is not
+        pushed, and the register is worth a re-read in case a notification was
+        lost. What the device does push is otherwise only read once a minute,
+        or every time where subscribing to it failed.
+        """
         async with self._link():
-            for uuid in (
-                CHAR_CURRENT_TEMP,
-                CHAR_TARGET_TEMP,
-                CHAR_STATUS1,
-                CHAR_STATUS2,
-                CHAR_BOOST,
-                CHAR_BATTERY,
-                CHAR_LED_BRIGHTNESS,
-                CHAR_AUTO_OFF_COUNTDOWN,
-            ):
-                self._apply(uuid, await self._read(uuid))
+            now = time.monotonic()
+            pushed_due = (
+                self._pushed_read_at is None
+                or now - self._pushed_read_at >= PUSHED_READ_INTERVAL
+            )
+            slow_due = (
+                self._slow_read_at is None
+                or now - self._slow_read_at >= DEVICE_INFO_INTERVAL
+            )
+
+            def _due(*uuids: str) -> list[str]:
+                return [u for u in uuids if pushed_due or u not in self._subscribed]
+
+            raw_target = await self._read(CHAR_TARGET_TEMP)
+            self._apply(CHAR_TARGET_TEMP, raw_target)
+            raw_current = None
+            if raw_target is None or _due(CHAR_CURRENT_TEMP):
+                raw_current = await self._read(CHAR_CURRENT_TEMP)
+                self._apply(CHAR_CURRENT_TEMP, raw_current)
 
             # The same guard as the Volcano: a link that answers nothing is
             # dead even though bleak has not noticed.
-            if self._state.raw.get(CHAR_CURRENT_TEMP[:8]) is None and (
-                self._state.raw.get(CHAR_TARGET_TEMP[:8]) is None
-            ):
+            if raw_target is None and raw_current is None:
                 await self._async_reset_link(reset_adapter_cache=False)
                 raise DeviceConnectionError(
                     f"{self.address} accepted the connection but answered no"
@@ -254,21 +406,65 @@ class CraftyDevice(StorzBickelDevice):
                     ConnectionFailure.NO_READS,
                 )
 
+            await self._refresh(CHAR_STATUS1)
             if not self._static_info_read:
-                state = self._state
-                serial = _decode_string(await self._read(CHAR_SERIAL_NUMBER))
-                # The app keeps the first eight characters.
-                state.serial_number = serial[:8] if serial else state.serial_number
-                state.firmware_version = (
-                    _decode_firmware(await self._read(CHAR_FIRMWARE))
-                    or state.firmware_version
-                )
-                state.model = "Crafty+" if state.is_plus else "Crafty"
-                state.hours_of_operation = _decode_int(await self._read(CHAR_HOURS))
-                state.minutes_of_operation = _decode_int(await self._read(CHAR_MINUTES))
-                self._static_info_read = True
-
+                await self._read_identity()
+            await self._refresh(
+                *_due(CHAR_STATUS2, CHAR_BATTERY, CHAR_AUTO_OFF_COUNTDOWN)
+            )
+            await self._refresh_power(_due(CHAR_BATTERY_STATUS1), pushed_due)
+            if slow_due:
+                await self._refresh(CHAR_BOOST, CHAR_LED_BRIGHTNESS)
+                self._slow_read_at = now
+            if pushed_due:
+                self._pushed_read_at = now
             return self._state
+
+    async def _refresh_power(self, battery_status: list[str], pushed_due: bool) -> None:
+        """Read the charger and battery. Assumes the lock is held."""
+        state = self._state
+        if state.controllable:
+            await self._refresh(CHAR_SYSTEM_STATUS, *battery_status)
+            if pushed_due:
+                await self._refresh(CHAR_BATTERY_STATUS2)
+        if not state.controllable or not all(map(self._offers, STATUS_WORDS)):
+            await self._refresh(CHAR_CHARGER_STATUS)
+
+        # Capacity and cycles only move with a charge.
+        if not self._details_read or state.charging != self._details_charging:
+            await self._refresh(*BATTERY_DETAILS)
+            self._details_read = True
+            self._details_charging = state.charging
+        await self._refresh(*sorted(self.wanted_reads))
+
+    async def _read_identity(self) -> None:
+        """Read what is fixed for a link. Assumes the lock is held."""
+        state = self._state
+        serial = _decode_string(await self._read(CHAR_SERIAL_NUMBER))
+        # The app keeps the first eight characters.
+        state.serial_number = serial[:8] if serial else state.serial_number
+        state.firmware_version = (
+            _decode_firmware(await self._read(CHAR_FIRMWARE)) or state.firmware_version
+        )
+        state.model = "Crafty+" if state.is_plus else "Crafty"
+        await self._refresh(CHAR_HOURS, CHAR_MINUTES)
+        self._static_info_read = True
+
+    async def async_read_extended_diagnostics(self) -> dict[str, int | None]:
+        """Read every documented battery and power value, None if not served.
+
+        Never connects: a download must not wake a device, or take it from
+        the phone app.
+        """
+        values: dict[str, int | None] = {}
+        async with self._lock:
+            try:
+                for short in EXTENDED_DIAGNOSTICS:
+                    raw = await self._read(_uuid(short))
+                    values[f"0x{short:02x}"] = _decode_int(raw)
+            except DeviceConnectionError as err:
+                _LOGGER.debug("%s: diagnostics stopped: %s", self.address, err)
+        return values
 
     # -- commands ----------------------------------------------------------
 
@@ -364,9 +560,9 @@ class CraftyDevice(StorzBickelDevice):
         """Turn the charge LED on or off (inverted bit)."""
         await self._async_set_status2_bit(MASK_CHARGE_LED_OFF, not enabled)
 
-    async def async_set_auto_ble_shutdown(self, enabled: bool) -> None:
-        """Let the device switch Bluetooth off when idle, or keep it on."""
-        await self._async_set_status2_bit(MASK_AUTO_BLE_SHUTDOWN, enabled)
+    async def async_set_permanent_bluetooth(self, enabled: bool) -> None:
+        """Keep Bluetooth on while the device is idle, or let it go off."""
+        await self._async_set_status2_bit(MASK_PERMANENT_BLUETOOTH, enabled)
 
     async def async_find(self) -> None:
         """Make a Crafty+ buzz for thirty seconds.

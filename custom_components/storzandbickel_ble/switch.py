@@ -109,13 +109,14 @@ SWITCHES: tuple[StorzBickelSwitchEntityDescription, ...] = (
     ),
     StorzBickelSwitchEntityDescription(
         key="auto_ble_shutdown",
-        translation_key="auto_ble_shutdown",
+        # The key is from before the setting's name was known to be backwards.
+        translation_key="permanent_bluetooth",
         entity_category=EntityCategory.CONFIG,
         families=frozenset({Family.CRAFTY}),
         available_fn=controllable,
-        is_on_fn=lambda state: state.auto_ble_shutdown,
+        is_on_fn=lambda state: state.permanent_bluetooth,
         set_fn=lambda coordinator, on: coordinator.async_command(
-            coordinator.device_as(CraftyDevice).async_set_auto_ble_shutdown(on)
+            coordinator.device_as(CraftyDevice).async_set_permanent_bluetooth(on)
         ),
     ),
     StorzBickelSwitchEntityDescription(

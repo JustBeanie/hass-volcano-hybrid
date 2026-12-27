@@ -207,6 +207,21 @@
       "fan_status": {
         "name": "Fan status"
       },
+      "battery_health": {
+        "name": "Battery health"
+      },
+      "charge_cycles": {
+        "name": "Charge cycles"
+      },
+      "discharge_cycles": {
+        "name": "Discharge cycles"
+      },
+      "battery_voltage": {
+        "name": "Battery voltage"
+      },
+      "battery_current": {
+        "name": "Battery current"
+      },
       "brightness_value": {
         "name": "Brightness"
       },
@@ -351,9 +366,6 @@
       },
       "charge_led": {
         "name": "Charge LED"
-      },
-      "auto_ble_shutdown": {
-        "name": "Automatic Bluetooth shutdown"
       },
       "charge_optimisation": {
         "name": "Charge optimization"

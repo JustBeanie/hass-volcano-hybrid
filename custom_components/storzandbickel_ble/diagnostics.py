@@ -71,6 +71,10 @@ async def async_get_config_entry_diagnostics(
                 if service_info
                 else [],
             },
+            # What this device serves, including anything no protocol
+            # description knows about.
+            "gatt": coordinator.device.gatt_table(),
+            "extended": await coordinator.device.async_read_extended_diagnostics(),
         },
         TO_REDACT,
     )

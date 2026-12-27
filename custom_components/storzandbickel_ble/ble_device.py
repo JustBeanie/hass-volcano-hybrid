@@ -287,6 +287,9 @@ class StorzBickelDevice:
         # Writes per setting (characteristic, bit), so a check can tell that a
         # newer command has replaced the one it is checking.
         self._setting_writes: dict[tuple[str, int], int] = {}
+        # Characteristics read on each poll only because an enabled entity
+        # shows them; the entity adds and removes its own.
+        self.wanted_reads: set[str] = set()
         # How often the link has been torn down and rebuilt, and how many of
         # those also cleared the adapter's cache. Shown on the link-health
         # sensor so the self-healing can be seen working.
@@ -564,6 +567,29 @@ class StorzBickelDevice:
                 await client.disconnect()
             except (BleakError, TimeoutError, EOFError) as err:
                 _LOGGER.debug("%s: disconnect failed: %s", self.address, err)
+
+    def gatt_table(self) -> dict[str, dict[str, list[str]]]:
+        """Return what the device serves: service, characteristic, properties.
+
+        From the table found when connecting, so it costs no traffic. Empty
+        while there is no link.
+        """
+        if (client := self._client) is None or not client.is_connected:
+            return {}
+        try:
+            return {
+                service.uuid: {
+                    char.uuid: sorted(char.properties)
+                    for char in service.characteristics
+                }
+                for service in client.services
+            }
+        except BleakError:
+            return {}
+
+    async def async_read_extended_diagnostics(self) -> dict[str, int | None]:
+        """Read values worth having in a diagnostics download only."""
+        return {}
 
     async def async_connect(self) -> None:
         """Connect to the device, raising DeviceConnectionError on failure."""

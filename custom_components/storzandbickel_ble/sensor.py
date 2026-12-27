@@ -16,6 +16,8 @@ from homeassistant.const import (
     PERCENTAGE,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
+    UnitOfElectricCurrent,
+    UnitOfElectricPotential,
     UnitOfTemperature,
     UnitOfTime,
 )
@@ -32,6 +34,7 @@ from .coordinator import (
     StorzBickelConfigEntry,
     StorzBickelCoordinator,
 )
+from .crafty import CHAR_BATTERY_CURRENT, CHAR_BATTERY_VOLTAGE
 from .entity import (
     StorzBickelDescribedEntity,
     StorzBickelEntity,
@@ -63,6 +66,8 @@ class StorzBickelSensorEntityDescription(
     # link at all (RSSI is heard in advertisements). Anything else would show
     # the last value read while the Storz & Bickel app may be changing it.
     known_without_link: bool = False
+    # A characteristic nothing else needs, read only while this is enabled.
+    reads: str | None = None
     attributes_fn: Callable[[Any], dict[str, Any]] | None = None
 
 
@@ -287,6 +292,55 @@ SENSORS: tuple[StorzBickelSensorEntityDescription, ...] = (
         value_fn=lambda state: state.auto_off_countdown,
     ),
     StorzBickelSensorEntityDescription(
+        key="battery_health",
+        translation_key="battery_health",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        families=frozenset({Family.CRAFTY}),
+        value_fn=lambda state: state.battery_health,
+    ),
+    StorzBickelSensorEntityDescription(
+        key="charge_cycles",
+        translation_key="charge_cycles",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        families=frozenset({Family.CRAFTY}),
+        value_fn=lambda state: state.charge_cycles,
+    ),
+    StorzBickelSensorEntityDescription(
+        key="discharge_cycles",
+        translation_key="discharge_cycles",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        families=frozenset({Family.CRAFTY}),
+        value_fn=lambda state: state.discharge_cycles,
+    ),
+    StorzBickelSensorEntityDescription(
+        key="battery_voltage",
+        translation_key="battery_voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricPotential.MILLIVOLT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        reads=CHAR_BATTERY_VOLTAGE,
+        families=frozenset({Family.CRAFTY}),
+        value_fn=lambda state: state.battery_voltage,
+    ),
+    StorzBickelSensorEntityDescription(
+        key="battery_current",
+        translation_key="battery_current",
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.MILLIAMPERE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        reads=CHAR_BATTERY_CURRENT,
+        families=frozenset({Family.CRAFTY}),
+        value_fn=lambda state: state.battery_current,
+    ),
+    StorzBickelSensorEntityDescription(
         key="heater_mode",
         translation_key="heater_mode",
         device_class=SensorDeviceClass.ENUM,
@@ -390,6 +444,14 @@ class StorzBickelSensor(StorzBickelDescribedEntity, SensorEntity):
     """A sensor."""
 
     entity_description: StorzBickelSensorEntityDescription
+
+    async def async_added_to_hass(self) -> None:
+        """Have the device read this sensor's own characteristic, if it has one."""
+        await super().async_added_to_hass()
+        if (uuid := self.entity_description.reads) is not None:
+            wanted = self.coordinator.device.wanted_reads
+            wanted.add(uuid)
+            self.async_on_remove(lambda: wanted.discard(uuid))
 
     @property
     def available(self) -> bool:

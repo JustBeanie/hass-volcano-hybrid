@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
+from bleak.exc import BleakError
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.storzandbickel_ble.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.storzandbickel_ble.volcano import CHAR_CURRENT_TEMP
 
 from .conftest import ADDRESS, SERVICE_INFO, make_service_info
 
@@ -85,3 +87,23 @@ async def test_diagnostics_keep_a_real_advertised_name(
         result = await async_get_config_entry_diagnostics(hass, loaded_entry)
 
     assert result["connection"]["advertised_name"] == "S&B VOLCANO H"
+
+
+async def test_diagnostics_list_what_the_device_serves(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    """From the table found when connecting, and empty without a link."""
+    result = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert result["gatt"]["service"][CHAR_CURRENT_TEMP] == ["read", "write"]
+    # Only the Crafty has more to read.
+    assert result["extended"] == {}
+
+    device = loaded_entry.runtime_data.device
+    with patch.object(
+        type(device._client), "services", PropertyMock(side_effect=BleakError("none"))
+    ):
+        assert device.gatt_table() == {}
+
+    await device.async_disconnect()
+    result = await async_get_config_entry_diagnostics(hass, loaded_entry)
+    assert result["gatt"] == {}
