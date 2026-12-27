@@ -8,13 +8,14 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.storzandbickel_ble.volcano import (
+    CHAR_CURRENT_TEMP,
     CHAR_MAINS_VOLTAGE,
     CHAR_STATUS_REGISTER,
     MASK_HEATER,
     MASK_TARGET_REACHED,
 )
 
-from .conftest import FakeBleakClient
+from .conftest import RAW_CURRENT_TEMP_HOT, FakeBleakClient
 
 CLIMATE = "climate.s_b_volcano_h"
 READY = "binary_sensor.s_b_volcano_h_ready"
@@ -26,13 +27,19 @@ async def _poll(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     await hass.async_block_till_done()
 
 
-async def test_ready_follows_the_devices_own_signal(
+async def test_ready_waits_for_the_signal_and_the_temperature(
     hass: HomeAssistant, loaded_entry: MockConfigEntry, fake_client: FakeBleakClient
 ) -> None:
-    """Ready is the device's reached bit, and only while heating."""
+    """The device sets its bit halfway up; Ready is at the target, heating."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = (1270).to_bytes(4, "little")
     fake_client.reads[CHAR_STATUS_REGISTER] = (
         MASK_HEATER | MASK_TARGET_REACHED
     ).to_bytes(2, "little")
+    await _poll(hass, loaded_entry)
+    assert hass.states.get(READY).state == "off"
+    assert hass.states.get(CLIMATE).attributes["hvac_action"] == "heating"
+
+    fake_client.reads[CHAR_CURRENT_TEMP] = RAW_CURRENT_TEMP_HOT
     await _poll(hass, loaded_entry)
     assert hass.states.get(READY).state == "on"
 

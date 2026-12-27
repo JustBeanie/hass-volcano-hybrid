@@ -8,6 +8,7 @@ from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 
+from .ble_device import REACHED_TOLERANCE
 from .const import DOMAIN, HEATER_BLIP, LINK_BLIP
 
 if TYPE_CHECKING:
@@ -15,10 +16,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from .coordinator import StorzBickelCoordinator
-
-# How far below the target the block may read and still count as reached. The
-# device holds within about a degree and reports in tenths.
-REACHED_TOLERANCE = 1.0
 
 # Why a wait ended without the target reached: the translation keys of its
 # errors.

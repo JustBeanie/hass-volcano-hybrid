@@ -68,6 +68,10 @@ DEVICE_INFO_INTERVAL = 600.0
 SETTING_READS = 3
 SETTING_RETRY_DELAY = 0.5
 
+# How far below the target, in Celsius, the block may read and still count as
+# there. It holds within about a degree.
+REACHED_TOLERANCE = 1.0
+
 
 class ConnectionFailure(StrEnum):
     """Why the device could not be reached.

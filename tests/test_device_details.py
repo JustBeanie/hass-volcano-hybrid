@@ -17,6 +17,7 @@ from custom_components.storzandbickel_ble.ble_device import (
 )
 from custom_components.storzandbickel_ble.volcano import (
     CHAR_AUTO_OFF_SETTING,
+    CHAR_CURRENT_TEMP,
     CHAR_FAN_OFF,
     CHAR_FAN_ON,
     CHAR_HEAT_OFF,
@@ -24,6 +25,7 @@ from custom_components.storzandbickel_ble.volcano import (
     CHAR_MAINS_VOLTAGE,
     CHAR_MODEL,
     CHAR_STATUS_REGISTER,
+    CHAR_TARGET_TEMP,
     MASK_FAN,
     MASK_HEATER,
     MASK_TARGET_REACHED,
@@ -252,11 +254,47 @@ def test_a_device_without_a_source_has_no_adapter() -> None:
     assert _ble_device_source(BLEDevice(ADDRESS, None, {"source": 7})) is None
 
 
-def test_target_reached_reads_bit_10() -> None:
-    """Unknown until register 1 is read, then the bit itself."""
-    assert VolcanoState().target_reached is None
-    assert VolcanoState(status1=MASK_TARGET_REACHED).target_reached is True
-    assert VolcanoState(status1=MASK_HEATER).target_reached is False
+def test_target_reached_needs_the_bit_and_the_temperature() -> None:
+    """The device sets its bit halfway up, so the bit alone is not enough."""
+    state = VolcanoState(target_temperature=192.0, current_temperature=20.0)
+    assert state.target_reached is None
+
+    def _reached(status1: int, current: float | None) -> bool | None:
+        state.status1, state.current_temperature = status1, current
+        state.note_target()
+        return state.target_reached
+
+    heating = MASK_HEATER
+    signaled = MASK_HEATER | MASK_TARGET_REACHED
+    assert _reached(heating, 125.0) is False
+    # As on a real heat-up to 192 C, which set the bit at 127 C.
+    assert _reached(signaled, 127.0) is False
+    assert _reached(signaled, None) is False
+    assert _reached(signaled, 190.0) is False
+    assert _reached(signaled, 191.0) is True
+    # A draw cools the block; the device keeps its bit, and so does this.
+    assert _reached(signaled, 185.0) is True
+    assert _reached(signaled, None) is True
+    # The bit clearing starts it over.
+    assert _reached(heating, 185.0) is False
+    assert _reached(signaled, 186.0) is False
+
+
+async def test_a_lost_link_forgets_the_target_was_reached(
+    fake_client: FakeBleakClient, mock_establish_connection: AsyncMock
+) -> None:
+    """The block may have cooled down and started again while out of range."""
+    device = _device()
+    fake_client.reads[CHAR_STATUS_REGISTER] = (
+        MASK_HEATER | MASK_TARGET_REACHED
+    ).to_bytes(4, "little")
+    fake_client.reads[CHAR_CURRENT_TEMP] = fake_client.reads[CHAR_TARGET_TEMP]
+    await device.async_update()
+    assert device.state.target_reached is True
+
+    device._forget_link_info()
+
+    assert device.state.target_reached is False
 
 
 async def test_an_auto_off_below_the_offered_floor_is_still_shown(

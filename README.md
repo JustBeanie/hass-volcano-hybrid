@@ -545,7 +545,7 @@ thermostat card for the device's climate entity, choose **Add feature → Storz
 | `number.<name>_auto_off_time` | 20–180 minutes. A shorter delay set on the device itself is still shown |
 | `sensor.<name>_temperature` | Current heat-block temperature |
 | `binary_sensor.<name>_connection` | Whether Home Assistant holds a Bluetooth link |
-| `binary_sensor.<name>_ready` | On once the device reports it has reached the target, while heating. This is the device's own signal — the one behind its vibration alert |
+| `binary_sensor.<name>_ready` | On once the device has reached the target, while heating. It stays on through the small dips while you draw |
 | `sensor.<name>_link_health` | `connected`, `auto_connect_off`, or why the link is down (`not_visible`, `connect_failed`, `no_reads`, `stale_gatt`). Attributes count recoveries, link resets and adapter-cache resets since the integration was loaded, and the length of the last outage |
 | `switch.<name>_auto_connect` | See [Auto-connect](#auto-connect) |
 | `button.<name>_reconnect` | Rebuild the link now (disabled by default) |

@@ -18,6 +18,7 @@ from typing import Any, ClassVar
 from .ble_device import (
     ADAPTER_CACHE_RESET_AFTER,
     DEVICE_INFO_INTERVAL,
+    REACHED_TOLERANCE,
     WORD,
     ConnectionFailure,
     DeviceConnectionError,
@@ -92,9 +93,9 @@ MASK_HEATER_FAULT = 0x0008  # fault 60: stops the heater only
 MASK_HEATER_PUMP_FAULT = 0x0010  # fault 61: stops the heater and the pump
 MASK_PUMP_INTERLOCK = 0x4000
 MASK_R1_ERR = 0x4018
-# Set the moment the block reaches the target; cleared only by raising the
-# target 3 C or more, never by lowering it. Confirmed live. It is the same
-# signal that drives the device's own vibration alert.
+# Set during a heat-up, but a little over halfway there: seen at 125 to 148 C on
+# the way to 191 to 205 C. So it only counts once the block has got there too.
+# Cleared only by raising the target 3 C or more, never by lowering it.
 MASK_TARGET_REACHED = 0x0400
 # Status register 2 (PRJSTAT2): regulation faults and display settings.
 MASK_SERVICE_MODE = 0x0040  # burn-in: heats itself to 230 C for ten minutes
@@ -196,11 +197,27 @@ class VolcanoState(DeviceState):
     hours_of_operation: int | None = None
     minutes_of_operation: int | None = None
     auto_off_minutes: int | None = None
+    # Whether the block has been at the target since the device set its bit.
+    got_there: bool = False
 
     @property
     def target_reached(self) -> bool | None:
-        """Return whether the device reports it has reached the target."""
-        return _bit(self.status1, MASK_TARGET_REACHED)
+        """Return whether the block has reached the target."""
+        bit = _bit(self.status1, MASK_TARGET_REACHED)
+        return bit if bit is None else bit and self.got_there
+
+    def note_target(self) -> None:
+        """Work out ``got_there`` again after a new reading.
+
+        It outlasts a dip, which every draw causes, and ends with the bit.
+        """
+        if not _bit(self.status1, MASK_TARGET_REACHED):
+            self.got_there = False
+        elif self.current_temperature is not None and (
+            self.target_temperature is not None
+        ):
+            short = self.target_temperature - self.current_temperature
+            self.got_there = self.got_there or short <= REACHED_TOLERANCE
 
     @property
     def heater_pump_fault(self) -> bool | None:
@@ -366,6 +383,8 @@ class VolcanoHybrid(StorzBickelDevice):
         # Kept through a failed read, so they must not outlive the link.
         for number in REGISTERS:
             self._store_register(number, None)
+        # The block may have cooled down and started again in the meantime.
+        self._state.got_there = False
 
     # -- notifications -----------------------------------------------------
 
@@ -451,6 +470,7 @@ class VolcanoHybrid(StorzBickelDevice):
         self._state.current_temperature = (
             None if current is None or current < TEMP_INVALID_BELOW else current
         )
+        self._state.note_target()
 
     def _store_target(self, raw: bytes | None) -> None:
         """Store the target temperature, if it is one the device can have."""
@@ -458,6 +478,7 @@ class VolcanoHybrid(StorzBickelDevice):
         target = _decode_temperature(raw)
         if target is not None and MIN_TEMP <= target <= MAX_TEMP:
             self._state.target_temperature = target
+        self._state.note_target()
 
     def _notification_handler(self, _sender: Any, data: bytearray) -> None:
         """Handle a status register notification."""
@@ -492,6 +513,7 @@ class VolcanoHybrid(StorzBickelDevice):
         self._state.fan_on = fan
         self._state.status1 = value
         self._state.raw["status_register"] = raw.hex()
+        self._state.note_target()
         return changed
 
     def _set_optimistic(self, **values: bool) -> None:

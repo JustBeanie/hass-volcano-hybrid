@@ -63,7 +63,7 @@ one, which once showed as a steady 40 °C.
 | `MASK_HEATER_PUMP_FAULT` | `0x0010` | Register 1: fault 61, stops the heater and the pump | magikh0e | Documented |
 | `MASK_PUMP_INTERLOCK` | `0x4000` | Register 1: pump interlock | magikh0e | Documented |
 | `MASK_R1_ERR` | `0x4018` | Register 1: the three above | magikh0e | Documented |
-| `MASK_TARGET_REACHED` | `0x0400` | Register 1: target reached. Cleared only by raising the target 3 °C or more | magikh0e | Seen |
+| `MASK_TARGET_REACHED` | `0x0400` | Register 1: heating towards the target, from a little over halfway. Counts as reached only once the temperature is there too. Cleared only by raising the target 3 °C or more | magikh0e | Seen |
 | `MASK_SERVICE_MODE` | `0x0040` | Register 2: burn-in, heats to 230 °C for ten minutes | magikh0e | Documented |
 | `MASK_FAHRENHEIT` | `0x0200` | Register 2: display in °F | magikh0e | Documented |
 | `MASK_DISPLAY_COOLING_OFF` | `0x1000` | Register 2: display off while cooling, so clear keeps it on | magikh0e | Documented |

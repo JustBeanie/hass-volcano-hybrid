@@ -43,9 +43,9 @@ class StorzBickelBinarySensorEntityDescription(
 
 BINARY_SENSORS: tuple[StorzBickelBinarySensorEntityDescription, ...] = (
     StorzBickelBinarySensorEntityDescription(
-        # The device's own "target reached" bit, which also drives its
-        # vibration alert, so this turns on exactly when the Volcano says it is
-        # ready. Only while heating: the bit can outlive the heater.
+        # The device's own ready signal, and on a Volcano, which sets its one
+        # too early, also the temperature. Only while heating: the signal can
+        # outlive the heater.
         key="ready",
         translation_key="ready",
         families=ALL_FAMILIES,

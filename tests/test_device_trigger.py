@@ -26,6 +26,7 @@ from custom_components.storzandbickel_ble.const import (
     TRIGGER_TYPES,
 )
 from custom_components.storzandbickel_ble.volcano import (
+    CHAR_CURRENT_TEMP,
     CHAR_HISTORY1,
     CHAR_REGISTER2,
     CHAR_STATUS_REGISTER,
@@ -53,6 +54,12 @@ def _push(fake_client: FakeBleakClient, value: int) -> None:
     fake_client.notify_callbacks[CHAR_STATUS_REGISTER](
         None, bytearray(value.to_bytes(2, "little"))
     )
+
+
+@pytest.fixture(autouse=True)
+def hot_block(fake_client: FakeBleakClient) -> None:
+    """Be as hot as any target here, so only the device's bit decides."""
+    fake_client.reads[CHAR_CURRENT_TEMP] = (2100).to_bytes(4, "little")
 
 
 @pytest.fixture

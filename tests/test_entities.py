@@ -125,8 +125,7 @@ async def test_climate_heating_action(
     assert state.attributes["current_temperature"] == 150.0
     assert state.attributes[ATTR_HVAC_ACTION] == "heating"
 
-    # Holding is the device's own call: its "target reached" bit, not a
-    # comparison of the two temperatures.
+    # Holding is the device's own "target reached" bit, once it is that hot.
     fake_client.reads[CHAR_CURRENT_TEMP] = RAW_CURRENT_TEMP_HOT
     fake_client.reads[CHAR_STATUS_REGISTER] = (
         MASK_HEATER | MASK_TARGET_REACHED

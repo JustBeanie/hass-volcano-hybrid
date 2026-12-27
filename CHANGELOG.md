@@ -63,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read, and service mode and the display settings no longer go unknown for a
   poll (#131).
 
+- **Volcano: Ready no longer comes on during the heat-up.** The device sets its
+  signal a little over halfway to the target, so Ready, **Target reached** and
+  the card now also wait for the temperature.
 - **Crafty: Ready** stays on while the device holds its temperature, instead of
   going off a couple of seconds after getting there (#116).
 - **Target reached** fires once per heat-up. It fired again each time the
