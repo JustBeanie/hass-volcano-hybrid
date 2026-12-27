@@ -19,6 +19,8 @@ hero:
       url: install/
     - label: Try the card ↓
       url: "#demo"
+    - label: Release notes ↗
+      url: https://github.com/JustBeanie/hass-volcano-hybrid/releases
 ---
 
 <section class="guide-row" id="demo" markdown>
@@ -112,6 +114,7 @@ The **Volcano Hybrid** is the model we’ve tested. Support for the four portabl
 - [Blueprints and examples](examples.md)
 - [Upgrade or move](upgrade.md)
 - [Troubleshooting](troubleshooting.md)
+- [Release notes](https://github.com/JustBeanie/hass-volcano-hybrid/releases)
 
 </div>
 

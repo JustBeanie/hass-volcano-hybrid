@@ -54,6 +54,7 @@ nav:
       - How the code works: architecture.md
       - Protocol: PROTOCOL.md
   - Troubleshooting: troubleshooting.md
+  - Release notes: https://github.com/JustBeanie/hass-volcano-hybrid/releases
 
 validation:
   omitted_files: warn

@@ -27,7 +27,7 @@ Bickel phone app is connected, Home Assistant cannot connect, and vice versa.
 4. Search HACS for **Storz & Bickel BLE** and select **Download**.
 5. Restart Home Assistant.
 
-See the [release history](https://github.com/JustBeanie/hass-volcano-hybrid/blob/master/CHANGELOG.md) for changes between versions.
+See the [release notes](https://github.com/JustBeanie/hass-volcano-hybrid/releases) for changes between versions.
 
 ### Manual
 
