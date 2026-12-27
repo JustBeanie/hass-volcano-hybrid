@@ -134,5 +134,14 @@ jobs:
           pip install --upgrade --pre "$PYTEST_HOMEASSISTANT_REQUIREMENT"
       - name: Show the Home Assistant under test
         run: pip show homeassistant | grep -i '^version'
+      # Home Assistant reports most deprecations as log lines, not warnings,
+      # so the log is kept and checked. pipefail keeps pytest's exit code.
       - name: Run tests
-        run: python -m pytest tests/
+        id: tests
+        run: |
+          set -o pipefail
+          python -m pytest tests/ -o log_cli=true --log-cli-level=WARNING 2>&1 |
+            tee pytest.log
+      - name: Check for deprecation reports
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: python scripts/check_deprecation_log.py pytest.log
